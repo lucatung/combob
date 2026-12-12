@@ -344,7 +344,7 @@ impl<'a, T: Sample> ImageView<'a, T> {
     /// The `width * channels` samples of row `y`, without any padding.
     ///
     /// Panics when `y` is out of range.
-    pub fn row(&self, y: u32) -> &'a [T] {
+    pub fn row(&self, y: u32) -> &[T] {
         &self.samples[self.layout.row(y)]
     }
 
@@ -361,7 +361,7 @@ impl<'a, T: Sample> ImageView<'a, T> {
     /// The `channels` samples of pixel `(x, y)`.
     ///
     /// Panics when `x` or `y` is out of range.
-    pub fn pixel(&self, x: u32, y: u32) -> &'a [T] {
+    pub fn pixel(&self, x: u32, y: u32) -> &[T] {
         &self.samples[self.layout.pixel(x, y)]
     }
 
