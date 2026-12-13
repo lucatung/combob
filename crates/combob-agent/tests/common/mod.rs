@@ -10,7 +10,6 @@ use combob_agent::agent::{AgentLimits, SessionConfig, TurnHandle, TurnOutcome, T
 use combob_agent::broker::{CapabilityRequest, HostError};
 use combob_agent::cancellation::Cancellation;
 use combob_agent::capability::{CapabilityDescriptor, Catalogue};
-use combob_agent::event::{Detail, Scope, SubscriptionSpec, Topic};
 use combob_agent::model::{GenerationSettings, ModelProvider, ModelResponse, Script, ToolCall};
 use combob_agent::queue::{HostEvent, HostEventQueue, RecvTimeoutError};
 use combob_agent::runtime::{Runtime, RuntimeConfig, RuntimeError};
@@ -69,18 +68,6 @@ pub fn action(id: &str, name: &str, arguments: Json) -> Script {
 /// A response proposing one `test.echo` request with the given input.
 pub fn echo(input: Json) -> Script {
     action("call_1", "test__echo", input)
-}
-
-pub fn spec(scope: Scope, topics: &[Topic]) -> SubscriptionSpec {
-    SubscriptionSpec {
-        topics: topics.iter().copied().collect(),
-        scope,
-        detail: Detail::Full,
-        max_events: 256,
-        max_bytes: 1024 * 1024,
-        progress_interval: None,
-        wake: None,
-    }
 }
 
 /// Polls `condition` until it holds, failing the test after [`WAIT_LIMIT`].

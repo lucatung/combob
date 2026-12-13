@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use combob::agent::host::{AgentHost, Options};
 use combob::config::AppConfig;
-use combob_agent::event::WakeCallback;
+use combob_agent::queue::WakeCallback;
 use combob_utils::i18n::Language;
 use winit::event_loop::{ControlFlow, EventLoop};
 

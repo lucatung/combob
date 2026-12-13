@@ -15,8 +15,8 @@ use std::sync::{Arc, mpsc};
 use clap::Parser;
 use combob_agent::agent::{AgentLimits, SessionConfig, TurnRequest, TurnStatus};
 use combob_agent::cancellation::Cancellation;
-use combob_agent::event::WakeCallback;
 use combob_agent::model::{GenerationSettings, ModelProvider, ProviderStatus};
+use combob_agent::queue::WakeCallback;
 use combob_agent::runtime::{Runtime, RuntimeConfig};
 use combob_utils::i18n::{LocalizedDynamicText, LocalizedText};
 

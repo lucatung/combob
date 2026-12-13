@@ -1,25 +1,22 @@
 mod common;
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::Thread;
-use std::time::Duration;
 
 use combob_agent::agent::{TurnHandle, TurnStatus};
 use combob_agent::broker::{
-    CancelReason, CapabilityRequest, HostError, HostReport, ReportError, RequestKey, RequestLimits,
+    CancelReason, CapabilityRequest, HostError, HostReport, ReportError, RequestLimits,
     RequestStatus,
 };
-use combob_agent::event::{Delivery, EventData, Scope, Topic};
 use combob_agent::model::{Script, ScriptedProvider};
 use combob_agent::queue::{HostEvent, HostEventQueue};
 use combob_agent::runtime::{Runtime, RuntimeConfig};
 use serde_json::json;
 
 use common::{
-    WAIT_LIMIT, action, catalogue, config, echo, outcome_within, recv_within, reply, runtime, spec,
-    turn,
+    WAIT_LIMIT, action, catalogue, config, echo, outcome_within, recv_within, reply, runtime, turn,
 };
 
 fn session(runtime: &Runtime, scripts: Vec<Script>) -> String {
@@ -33,10 +30,6 @@ fn next_request(queue: &HostEventQueue) -> CapabilityRequest {
         Some(HostEvent::Request(request)) => *request,
         other => panic!("expected a request, got {other:?}"),
     }
-}
-
-fn status(runtime: &Runtime, key: &RequestKey) -> RequestStatus {
-    runtime.inspector().request(key).unwrap().value.status
 }
 
 #[test]
@@ -65,12 +58,10 @@ fn a_ui_thread_drains_the_queue_after_a_wake_and_reports_outcomes() {
     let outcome = outcome_within(&handle).unwrap();
     assert_eq!(outcome.status, TurnStatus::Succeeded);
     ui.join().unwrap();
-    let record = runtime
-        .inspector()
-        .request(&RequestKey::new(&session_id, "request_1"))
-        .unwrap()
-        .value;
-    assert_eq!(record.host_operation_id.as_deref(), Some("command_42"));
+    let conversation = runtime.conversation(&session_id).unwrap();
+    let action = &conversation.turns[0].messages[1].actions[0];
+    assert_eq!(action.request_id.as_deref(), Some("request_1"));
+    assert_eq!(action.state, "completed");
 }
 
 #[derive(Default)]
@@ -119,65 +110,6 @@ fn a_turn_outcome_polls_with_a_waker() {
 }
 
 #[test]
-fn a_request_subscription_polls_with_a_waker() {
-    let runtime = runtime();
-    let _host = common::spawn_echo_host(&runtime);
-    let session_id = session(&runtime, vec![echo(json!({"text": "hi"})), reply("done")]);
-    let (mut subscription, _) = runtime
-        .inspector()
-        .subscribe(spec(Scope::Session(session_id.clone()), &[Topic::Request]))
-        .unwrap();
-    let (counter, waker) = counting_waker();
-    let mut cx = Context::from_waker(&waker);
-    assert!(matches!(subscription.poll_recv(&mut cx), Poll::Pending));
-    let handle = runtime.start_turn(turn(&session_id, "go")).unwrap();
-    outcome_within(&handle).unwrap();
-    let mut names = vec![];
-    loop {
-        match subscription.poll_recv(&mut cx) {
-            Poll::Ready(Ok(Delivery::Event(event))) => {
-                if let EventData::Lifecycle { name, .. } = event.data {
-                    names.push(name);
-                }
-            }
-            Poll::Ready(Ok(Delivery::Lagged { .. })) => panic!("unexpected lag"),
-            Poll::Ready(Err(error)) => panic!("{error}"),
-            Poll::Pending => break,
-        }
-    }
-    assert_eq!(
-        names,
-        ["request.published", "request.accepted", "request.completed"]
-    );
-    common::wait_until(|| counter.0.load(Ordering::SeqCst) >= 1);
-}
-
-#[test]
-fn request_inspection_streams_lifecycle_events_for_the_session() {
-    let runtime = runtime();
-    let _host = common::spawn_echo_host(&runtime);
-    let session_id = session(&runtime, vec![echo(json!({"text": "hi"})), reply("done")]);
-    let (mut subscription, snapshot) = runtime
-        .inspector()
-        .subscribe(spec(Scope::Session(session_id.clone()), &[Topic::Request]))
-        .unwrap();
-    assert!(snapshot.value.requests.is_empty());
-    let handle = runtime.start_turn(turn(&session_id, "go")).unwrap();
-    outcome_within(&handle).unwrap();
-    let mut names = vec![];
-    while let Some(Delivery::Event(event)) = subscription.try_recv().unwrap() {
-        assert_eq!(event.scope.request.as_deref(), Some("request_1"));
-        if let EventData::Lifecycle { name, .. } = event.data {
-            names.push(name);
-        }
-    }
-    assert_eq!(
-        names,
-        ["request.published", "request.accepted", "request.completed"]
-    );
-}
-
-#[test]
 fn request_keys_keep_runtimes_with_the_same_request_id_apart() {
     let runtime = common::runtime();
     let other = common::runtime();
@@ -192,11 +124,13 @@ fn request_keys_keep_runtimes_with_the_same_request_id_apart() {
     assert_eq!(first.request_id, "request_1");
     assert_eq!(second.request_id, "request_1");
     assert_eq!(second.session_id, second_id);
-    assert!(runtime.inspector().request(&second.key()).is_err());
-    assert!(other.inspector().request(&first.key()).is_err());
     // A request the host has not received cannot be reported on, even with a matching ID.
     assert!(matches!(
         runtime.report(&second.key(), HostReport::Cancelled),
+        Err(ReportError::UnknownRequest)
+    ));
+    assert!(matches!(
+        other.report(&first.key(), HostReport::Cancelled),
         Err(ReportError::UnknownRequest)
     ));
 
@@ -212,8 +146,10 @@ fn request_keys_keep_runtimes_with_the_same_request_id_apart() {
         outcome_within(&first_turn).unwrap().status,
         TurnStatus::Succeeded
     );
-    assert_eq!(status(&runtime, &first.key()), RequestStatus::Completed);
-    assert_eq!(status(&other, &second.key()), RequestStatus::Published);
+    assert!(matches!(
+        runtime.report(&first.key(), HostReport::Running),
+        Err(ReportError::AlreadyFinal(RequestStatus::Completed))
+    ));
 
     second_turn.cancel();
     assert_eq!(
@@ -232,8 +168,10 @@ fn request_keys_keep_runtimes_with_the_same_request_id_apart() {
         Err(ReportError::AlreadyFinal(RequestStatus::Completed))
     ));
     other.report(&second.key(), HostReport::Cancelled).unwrap();
-    assert_eq!(status(&runtime, &first.key()), RequestStatus::Completed);
-    assert_eq!(status(&other, &second.key()), RequestStatus::Cancelled);
+    assert!(matches!(
+        other.report(&second.key(), HostReport::Running),
+        Err(ReportError::AlreadyFinal(RequestStatus::Cancelled))
+    ));
 }
 
 #[test]
@@ -257,65 +195,12 @@ fn closing_an_in_memory_session_cancels_its_requests_and_forgets_it() {
         Some(HostEvent::CancelRequested { key, .. }) if key == request.key()
     ));
     assert!(queue.try_recv().is_none());
-    assert!(runtime.inspector().request(&request.key()).is_err());
-    assert!(runtime.inspector().conversation(&session_id).is_err());
+    assert!(runtime.conversation(&session_id).is_none());
     assert!(matches!(
         runtime.report(&request.key(), HostReport::Cancelled),
         Err(ReportError::UnknownRequest)
     ));
     assert!(runtime.start_turn(turn(&session_id, "again")).is_err());
-}
-
-#[test]
-fn session_removal_wakes_subscribers_without_holding_the_agent_lock() {
-    let runtime = runtime();
-    let session_id = session(&runtime, vec![]);
-    let blocked = Arc::new(AtomicBool::new(false));
-    let lifecycle = Arc::new(Mutex::new(Vec::new()));
-    let subscription = Arc::new(Mutex::new(
-        None::<combob_agent::event::Subscription<combob_agent::runtime::RuntimeState>>,
-    ));
-    let wake = {
-        let runtime = Arc::downgrade(&runtime);
-        let session_id = session_id.clone();
-        let blocked = blocked.clone();
-        let lifecycle = lifecycle.clone();
-        let subscription = subscription.clone();
-        Arc::new(move || {
-            if let Some(subscription) = subscription.lock().unwrap().as_mut() {
-                while let Some(delivery) = subscription.try_recv().unwrap() {
-                    if let Delivery::Event(event) = delivery
-                        && let EventData::Lifecycle { name, .. } = &event.data
-                    {
-                        lifecycle.lock().unwrap().push(name.clone());
-                    }
-                }
-            }
-            let runtime = runtime.upgrade().unwrap();
-            let session_id = session_id.clone();
-            let (done, result) = mpsc::channel();
-            let worker = std::thread::spawn(move || {
-                done.send(runtime.cancel_session(&session_id)).unwrap();
-            });
-            if matches!(result.recv_timeout(Duration::from_secs(2)), Ok(Ok(()))) {
-                worker.join().unwrap();
-            } else {
-                blocked.store(true, Ordering::SeqCst);
-            }
-        })
-    };
-    let mut specification = spec(Scope::Session(session_id.clone()), &[Topic::Conversation]);
-    specification.wake = Some(wake);
-    let (receiver, _) = runtime.inspector().subscribe(specification).unwrap();
-    *subscription.lock().unwrap() = Some(receiver);
-
-    runtime.close_session(&session_id).unwrap();
-    assert_eq!(
-        *lifecycle.lock().unwrap(),
-        ["session.closed", "session.removed"]
-    );
-    assert!(!blocked.load(Ordering::SeqCst));
-    subscription.lock().unwrap().take();
 }
 
 #[test]
@@ -378,7 +263,6 @@ fn refused_reports_are_returned_directly_and_leave_the_request_unchanged() {
     let request = next_request(&queue);
 
     runtime.report(&request.key(), HostReport::Running).unwrap();
-    assert_eq!(status(&runtime, &request.key()), RequestStatus::Running);
     assert!(matches!(
         runtime.report(
             &request.key(),
@@ -389,7 +273,6 @@ fn refused_reports_are_returned_directly_and_leave_the_request_unchanged() {
             report: "rejected",
         })
     ));
-    assert_eq!(status(&runtime, &request.key()), RequestStatus::Running);
     assert!(queue.is_empty(), "a refusal is returned, not queued");
 
     request
@@ -426,7 +309,10 @@ fn an_oversized_completion_fails_the_request_and_returns_the_violation() {
             .completed(json!({"text": "this output is far too large"})),
         Err(ReportError::InvalidOutput(_))
     ));
-    assert_eq!(status(&runtime, &request.key()), RequestStatus::Failed);
+    assert!(matches!(
+        runtime.report(&request.key(), HostReport::Running),
+        Err(ReportError::AlreadyFinal(RequestStatus::Failed))
+    ));
     assert!(queue.is_empty(), "nothing is bounced back to the queue");
 }
 
@@ -448,9 +334,10 @@ fn sequential_reports_apply_in_call_order() {
         outcome_within(&handle).unwrap().status,
         TurnStatus::Succeeded
     );
-    let record = runtime.inspector().request(&request.key()).unwrap().value;
-    assert_eq!(record.status, RequestStatus::Completed);
-    assert_eq!(record.host_operation_id.as_deref(), Some("op_7"));
+    assert!(matches!(
+        runtime.report(&request.key(), HostReport::Running),
+        Err(ReportError::AlreadyFinal(RequestStatus::Completed))
+    ));
     assert!(queue.is_empty(), "no refusal expected");
 }
 
@@ -556,7 +443,6 @@ fn shutdown_settles_confirmed_cancellations_and_refuses_later_reports() {
     // The host confirms the cancellation before the runtime shuts down; the turn receives the
     // cancelled outcome on its own, so this test only follows the request record.
     request.responder().cancelled().unwrap();
-    assert_eq!(status(&runtime, &request.key()), RequestStatus::Cancelled);
     runtime.shutdown().unwrap();
     assert!(matches!(
         runtime.report(&request.key(), HostReport::Running),

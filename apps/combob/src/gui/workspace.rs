@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use combob_agent::event::WakeCallback;
+use combob_agent::queue::WakeCallback;
 use combob_utils::i18n::{Language, localized};
 use combob_workflow::{EngineState, ParamValue, Workbench, Workflow};
 use egui::{

@@ -5,7 +5,6 @@
 //! once per frame.
 
 use combob_agent::agent::{ActionCard, Conversation, TranscriptMessage, TurnRecord, TurnState};
-use combob_agent::event::Scope;
 use egui::{
     Align, CentralPanel, Frame, Layout, Margin, Panel, RichText, ScrollArea, Sense, Ui, vec2,
 };
@@ -115,19 +114,11 @@ impl Chat {
         });
     }
 
-    /// The open session's conversation, read from the runtime's snapshot.
-    ///
-    /// Snapshots copy the conversation, which is bounded by the session limits, so this stays
-    /// cheap enough to run every frame.
+    /// The open session's live conversation.
     fn conversation(&self) -> Option<Conversation> {
         let runtime = self.host.runtime()?;
-        let session = self.host.session.clone()?;
-        let snapshot = runtime.inspector().snapshot(&Scope::Runtime).ok()?;
-        snapshot
-            .value
-            .conversations
-            .into_iter()
-            .find(|conversation| conversation.session_id == session)
+        let session = self.host.session.as_deref()?;
+        runtime.conversation(session)
     }
 
     /// What the transcript shows before the first message. With a session open it offers example

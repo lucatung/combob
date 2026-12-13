@@ -4,17 +4,15 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use combob_agent::agent::TurnStatus;
-use combob_agent::broker::{HostReport, Progress, RequestLimits};
+use combob_agent::broker::{HostReport, ReportError, RequestKey, RequestLimits, RequestStatus};
 use combob_agent::model::ScriptedProvider;
-use combob_agent::queue::HostEvent;
 use combob_agent::runtime::{Runtime, RuntimeConfig};
-use combob_agent::session::{SessionError, SessionEventType};
 use serde_json::json;
 
-use common::{app, config, echo, outcome_within, recv_within, reply, runtime, turn, wait_until};
+use common::{app, config, echo, outcome_within, reply, runtime, turn, wait_until};
 
 #[test]
-fn session_history_is_recorded_and_discarded_on_close() {
+fn session_conversation_is_recorded_and_discarded_on_close() {
     let runtime = runtime();
     let id = runtime
         .create_session(config(Arc::new(ScriptedProvider::new([reply("hello")]))))
@@ -22,24 +20,13 @@ fn session_history_is_recorded_and_discarded_on_close() {
 
     let handle = runtime.start_turn(turn(&id, "hi")).unwrap();
     assert_eq!(outcome_within(&handle).unwrap().text, "hello");
-    let inspector = runtime.inspector();
-    let history = inspector.session_history(&id, 1).unwrap();
-    assert_eq!(
-        history.events[0].event_type,
-        SessionEventType::SessionCreated
-    );
-    let last = history.events.last().unwrap();
-    assert_eq!(last.event_type, SessionEventType::TurnCompleted);
-    assert_eq!(inspector.session(&id).unwrap().last_sequence, last.sequence);
-    let tail = inspector.session_history(&id, last.sequence).unwrap();
-    assert_eq!(tail.events.len(), 1);
-    assert_eq!(tail.events[0].event_id, last.event_id);
+    let conversation = runtime.conversation(&id).unwrap();
+    assert_eq!(conversation.session_id, id);
+    assert_eq!(conversation.turns.len(), 1);
+    assert_eq!(conversation.turns[0].status, TurnStatus::Succeeded);
 
     runtime.close_session(&id).unwrap();
-    assert!(matches!(
-        inspector.session_history(&id, 1),
-        Err(SessionError::NotFound(_))
-    ));
+    assert!(runtime.conversation(&id).is_none());
 }
 
 #[test]
@@ -58,13 +45,9 @@ fn a_runtime_hosts_many_sessions_and_can_create_more_after_a_close() {
     let third = create("three");
     assert_ne!(third, first);
 
-    let inspector = runtime.inspector();
-    assert!(matches!(
-        inspector.session(&first),
-        Err(SessionError::NotFound(_))
-    ));
-    assert!(inspector.session(&second).is_ok());
-    assert!(inspector.session(&third).is_ok());
+    assert!(runtime.conversation(&first).is_none());
+    assert!(runtime.conversation(&second).is_some());
+    assert!(runtime.conversation(&third).is_some());
     assert_eq!(
         runtime
             .start_turn(turn(&second, "hi"))
@@ -100,21 +83,13 @@ fn concurrent_creation_admits_every_session() {
     });
     assert_eq!(ids.len(), SESSIONS);
     for id in &ids {
-        assert_eq!(
-            runtime
-                .inspector()
-                .session_history(id, 1)
-                .unwrap()
-                .events
-                .len(),
-            1
-        );
+        assert!(runtime.conversation(id).is_some());
     }
 }
 
 #[test]
 fn sessions_number_turns_and_requests_independently() {
-    let (runtime, _log) = app();
+    let (runtime, log) = app();
     let create = || {
         runtime
             .create_session(config(Arc::new(ScriptedProvider::new([
@@ -132,15 +107,13 @@ fn sessions_number_turns_and_requests_independently() {
             TurnStatus::Succeeded
         );
     }
-    let inspector = runtime.inspector();
-    for id in [&first, &second] {
-        let requests = inspector.requests(Some(id)).unwrap().value;
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].request_id, "request_1");
-        assert_eq!(requests[0].session_id, *id);
-        assert_eq!(inspector.conversation(id).unwrap().value.session_id, *id);
+    assert_eq!(log.count(), 2);
+    for (index, id) in [&first, &second].into_iter().enumerate() {
+        let request = log.request(index);
+        assert_eq!(request.request_id, "request_1");
+        assert_eq!(request.session_id, *id);
+        assert_eq!(runtime.conversation(id).unwrap().session_id, *id);
     }
-    assert_eq!(inspector.requests(None).unwrap().value.len(), 2);
 }
 
 #[test]
@@ -226,11 +199,8 @@ fn closing_one_session_leaves_the_others_running() {
         TurnStatus::Cancelled
     );
     assert!(!staying_handle.is_finished());
-    let inspector = runtime.inspector();
-    assert!(inspector.conversation(&closing).is_err());
-    assert!(inspector.requests(Some(&closing)).unwrap().value.is_empty());
-    assert_eq!(inspector.requests(Some(&staying)).unwrap().value.len(), 1);
-    assert!(inspector.conversation(&staying).is_ok());
+    assert!(runtime.conversation(&closing).is_none());
+    assert!(runtime.conversation(&staying).is_some());
 
     runtime.cancel_session(&staying).unwrap();
     assert_eq!(
@@ -268,95 +238,14 @@ fn settled_request_retention_is_tracked_per_session() {
         outcome_within(handle).unwrap();
     }
     // Both sessions reuse the IDs `request_1` and `request_2`, and each keeps its own newest one.
-    let inspector = runtime.inspector();
     for id in [&first, &second] {
-        let requests = inspector.requests(Some(id)).unwrap().value;
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].request_id, "request_2");
+        assert!(matches!(
+            runtime.report(&RequestKey::new(id, "request_1"), HostReport::Running),
+            Err(ReportError::UnknownRequest)
+        ));
+        assert!(matches!(
+            runtime.report(&RequestKey::new(id, "request_2"), HostReport::Running),
+            Err(ReportError::AlreadyFinal(RequestStatus::Completed))
+        ));
     }
-}
-
-#[test]
-fn request_lifecycle_is_recorded_before_delivery_and_correlated_in_history() {
-    let runtime = runtime();
-    let provider = Arc::new(ScriptedProvider::new([
-        echo(json!({"text": "hello"})),
-        reply("done"),
-    ]));
-    let id = runtime.create_session(config(provider)).unwrap();
-    let handle = runtime.start_turn(turn(&id, "echo")).unwrap();
-    let Some(HostEvent::Request(request)) = recv_within(&runtime.host_event_queue()) else {
-        panic!("request");
-    };
-    let before_report = runtime.inspector().session_history(&id, 1).unwrap();
-    let published = before_report
-        .events
-        .iter()
-        .find(|event| event.event_type == SessionEventType::CapabilityRequestPublished)
-        .unwrap();
-    assert_eq!(published.turn_id.as_deref(), request.turn_id.as_deref());
-    assert_eq!(
-        published.correlation_id.as_deref(),
-        Some(request.correlation_id.as_str())
-    );
-    assert_eq!(published.causation_id, request.causation_id);
-    runtime
-        .report(
-            &request.key(),
-            HostReport::Accepted {
-                host_operation_id: Some("operation_1".into()),
-            },
-        )
-        .unwrap();
-    runtime
-        .report(
-            &request.key(),
-            HostReport::Progress(Progress {
-                fraction: Some(0.5),
-                message: Some("half".into()),
-            }),
-        )
-        .unwrap();
-    runtime
-        .report(
-            &request.key(),
-            HostReport::Completed {
-                output: json!({"text": "hello"}),
-            },
-        )
-        .unwrap();
-    assert_eq!(
-        outcome_within(&handle).unwrap().status,
-        TurnStatus::Succeeded
-    );
-    let history = runtime.inspector().session_history(&id, 1).unwrap();
-    let request_events: Vec<_> = history
-        .events
-        .iter()
-        .filter(|event| event.request_id.as_deref() == Some(request.request_id.as_str()))
-        .collect();
-    assert_eq!(
-        request_events
-            .iter()
-            .map(|event| event.event_type)
-            .collect::<Vec<_>>(),
-        [
-            SessionEventType::CapabilityRequestPublished,
-            SessionEventType::HostRequestAccepted,
-            SessionEventType::HostRequestProgress,
-            SessionEventType::CapabilityRequestCompleted,
-        ]
-    );
-    assert_eq!(
-        request_events.last().unwrap().host_operation_id.as_deref(),
-        Some("operation_1")
-    );
-    assert!(
-        request_events
-            .iter()
-            .all(|event| event.causation_id == request.causation_id)
-    );
-    let event_ids: BTreeSet<_> = history.events.iter().map(|event| &event.event_id).collect();
-    assert_eq!(event_ids.len(), history.events.len());
-    runtime.close_session(&id).unwrap();
 }

@@ -7,7 +7,7 @@
 //! on the calling thread and must follow the lifecycle, so a running request cannot be rejected —
 //! it has to fail.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -19,15 +19,9 @@ use serde_json::{Value as Json, json};
 
 use crate::cancellation::Cancellation;
 use crate::capability::{CapabilityError, CapabilityErrorKind, Catalogue};
-use crate::event::{
-    BatchEvent, EventData, EventHub, EventScope, PendingNotifications, Topic, WakeCallback,
-};
-use crate::runtime::RuntimeState;
-use crate::session::{EventDraft, SessionError, SessionEvent, SessionEventType, SessionJournal};
+use crate::queue::{HostEvent, HostEventQueue, WakeCallback};
 use crate::time::{Clock, Timestamp};
 use crate::wake::WakerSet;
-
-use crate::queue::{HostEvent, HostEventQueue};
 
 // A progress report is bounded tighter than general host text because it is delivered repeatedly.
 const MAX_PROGRESS_BYTES: usize = 4096;
@@ -202,18 +196,6 @@ impl HostReport {
             Self::Failed(_) => "failed",
             Self::Cancelled => "cancelled",
             Self::Indeterminate { .. } => "indeterminate",
-        }
-    }
-
-    /// Reports that do not settle a request are recorded as host decisions even when they arrive
-    /// after ComboBee stopped waiting and the status therefore stays unchanged.
-    fn decision_event(&self) -> Option<SessionEventType> {
-        match self {
-            Self::Accepted { .. } => Some(SessionEventType::HostRequestAccepted),
-            Self::AwaitingApproval { .. } => Some(SessionEventType::HostRequestAwaitingApproval),
-            Self::Running => Some(SessionEventType::HostRequestRunning),
-            Self::Progress(_) => Some(SessionEventType::HostRequestProgress),
-            _ => None,
         }
     }
 }
@@ -428,8 +410,8 @@ pub struct RequestLimits {
     /// signals. Cancellation signals themselves are never refused, so the queue may exceed this
     /// bound.
     pub queue_capacity: usize,
-    /// Settled request records kept per session for inspection; outstanding records are never
-    /// removed.
+    /// Settled request statuses kept per session so duplicate reports return
+    /// [`ReportError::AlreadyFinal`]; outstanding records are never removed.
     pub recent_per_session: usize,
 }
 
@@ -462,13 +444,9 @@ pub enum ReportError {
     InvalidReport(String),
     /// The output exceeded the size limit; the request was marked failed.
     InvalidOutput(CapabilityError),
-    /// The session history could not record the report, so the request is unchanged.
-    Session(SessionError),
     /// The runtime was dropped, so nothing will apply the report. Only a [`Responder`] can return
     /// this, because it does not keep the runtime alive.
     Closed,
-    /// The inspection state was unavailable.
-    Internal(&'static str),
 }
 
 impl fmt::Display for ReportError {
@@ -481,16 +459,14 @@ impl fmt::Display for ReportError {
             }
             Self::InvalidReport(message) => write!(f, "invalid report: {message}"),
             Self::InvalidOutput(error) => write!(f, "invalid output: {error}"),
-            Self::Session(error) => write!(f, "{error}"),
             Self::Closed => write!(f, "the runtime was dropped before the report"),
-            Self::Internal(message) => write!(f, "request broker: {message}"),
         }
     }
 }
 
 impl std::error::Error for ReportError {}
 
-/// Why a request could not be published to the host, or why cancelling one could not be recorded.
+/// Why a request could not be published to the host.
 #[derive(Debug)]
 pub enum PublishError {
     /// The proposal failed schema validation or the input size limit; it never reached the host.
@@ -503,9 +479,7 @@ pub enum PublishError {
     Cancelled,
     /// The deadline had already passed when the request was to be published.
     TimedOut,
-    /// The session history could not record the event.
-    Session(SessionError),
-    /// The inspection state was unavailable.
+    /// An internal invariant failed, such as a deadline overflow.
     Internal(&'static str),
 }
 
@@ -517,7 +491,6 @@ impl fmt::Display for PublishError {
             Self::Closed => write!(f, "runtime is shutting down"),
             Self::Cancelled => write!(f, "turn cancelled before the request was published"),
             Self::TimedOut => write!(f, "request deadline elapsed before publication"),
-            Self::Session(error) => write!(f, "{error}"),
             Self::Internal(message) => write!(f, "request broker: {message}"),
         }
     }
@@ -624,19 +597,51 @@ struct Entry {
     record: Arc<RequestSlot>,
 }
 
-type Entries = BTreeMap<RequestKey, Entry>;
+#[derive(Default)]
+struct BrokerState {
+    entries: BTreeMap<RequestKey, Entry>,
+    /// Bounded recent final statuses per session, oldest first, so a late report for a final
+    /// request returns [`ReportError::AlreadyFinal`] instead of [`ReportError::UnknownRequest`].
+    settled: BTreeMap<String, VecDeque<(String, RequestStatus)>>,
+    /// Per-session counter for allocating `request_1`, `request_2`, ...
+    last_request: BTreeMap<String, u64>,
+}
 
-// Lock order: `entries` first, then the queue, the session journal, the event hub, and finally a
-// slot's record. Nothing takes `entries` while holding any of those. Inspection notifications and
-// host wake callbacks may run user code, so they are collected in `Deferred` and run only after
-// `entries` is released.
-//
-// Final requests are removed from `entries`; the event hub's inspection state keeps their records.
+impl BrokerState {
+    fn allocate_request_id(&mut self, session_id: &str) -> String {
+        let counter = self.last_request.entry(session_id.to_owned()).or_insert(0);
+        *counter += 1;
+        format!("request_{}", *counter)
+    }
+
+    fn record_settled(&mut self, key: &RequestKey, status: RequestStatus, limit: usize) {
+        let recent = self.settled.entry(key.session_id.clone()).or_default();
+        if let Some(existing) = recent.iter_mut().find(|(id, _)| id == &key.request_id) {
+            existing.1 = status;
+        } else {
+            recent.push_back((key.request_id.clone(), status));
+        }
+        while recent.len() > limit {
+            recent.pop_front();
+        }
+    }
+
+    fn settled_status(&self, key: &RequestKey) -> Option<RequestStatus> {
+        self.settled.get(&key.session_id).and_then(|recent| {
+            recent
+                .iter()
+                .find(|(id, _)| id == &key.request_id)
+                .map(|(_, status)| *status)
+        })
+    }
+}
+
+// Lock order: `state` first, then the queue, and finally a slot's record. Nothing takes `state`
+// while holding any of those. Host wake callbacks may run user code, so they are collected in
+// `Deferred` and run only after `state` is released.
 struct BrokerInner {
     queue: HostEventQueue,
-    entries: Mutex<Entries>,
-    events: EventHub<RuntimeState>,
-    journal: SessionJournal,
+    state: Mutex<BrokerState>,
     clock: Arc<dyn Clock>,
     closed: AtomicBool,
     /// Set when the runtime is dropped; see [`Broker::close_reports`].
@@ -644,18 +649,14 @@ struct BrokerInner {
     limits: RequestLimits,
 }
 
-/// Wake callbacks and inspection notifications collected while locks are held.
+/// Host wake callbacks collected while locks are held.
 #[derive(Default)]
 struct Deferred {
-    notifications: Vec<PendingNotifications>,
     wakes: Vec<WakeCallback>,
 }
 
 impl Deferred {
     fn run(self) {
-        for notifications in self.notifications {
-            notifications.notify();
-        }
         for wake in self.wakes {
             wake();
         }
@@ -669,18 +670,11 @@ pub(crate) struct Broker {
 }
 
 impl Broker {
-    pub fn with_clock(
-        events: EventHub<RuntimeState>,
-        limits: RequestLimits,
-        journal: SessionJournal,
-        clock: Arc<dyn Clock>,
-    ) -> Self {
+    pub fn with_clock(limits: RequestLimits, clock: Arc<dyn Clock>) -> Self {
         Self {
             inner: Arc::new(BrokerInner {
                 queue: HostEventQueue::new(limits.queue_capacity),
-                entries: Mutex::new(BTreeMap::new()),
-                events,
-                journal,
+                state: Mutex::new(BrokerState::default()),
                 clock,
                 closed: AtomicBool::new(false),
                 reports_closed: AtomicBool::new(false),
@@ -719,15 +713,15 @@ impl Broker {
             .checked_add(publication.timeout)
             .ok_or(PublishError::Internal("request deadline overflow"))?;
         let mut deferred = Deferred::default();
-        let published = {
-            let mut entries = self.lock_entries();
-            // Checked under the entries lock: `close` sets the flag and then cancels under the
-            // same lock, so a request published here is always seen by that cancellation.
+        let (key, slot) = {
+            let mut state = self.lock_state();
+            // Checked under the state lock: `close` sets the flag and then cancels under the same
+            // lock, so a request published here is always seen by that cancellation.
             if self.inner.closed.load(Ordering::Acquire) {
                 return Err(PublishError::Closed);
             }
-            // Every producer holds the entries lock, so the room found here is still there when
-            // the request is queued.
+            // Every producer holds the state lock, so the room found here is still there when the
+            // request is queued.
             if !self.inner.queue.has_room() {
                 return Err(PublishError::QueueFull);
             }
@@ -737,10 +731,9 @@ impl Broker {
             if publication.turn_cancellation.is_cancelled() {
                 return Err(PublishError::Cancelled);
             }
-            self.register(&mut entries, publication, &mut deferred)
+            self.register(&mut state, publication, &mut deferred)
         };
         deferred.run();
-        let (key, slot) = published?;
         // The timer holds a weak reference so a pending deadline does not keep the broker alive.
         let broker = Arc::downgrade(&self.inner);
         let timer_key = key.clone();
@@ -749,30 +742,24 @@ impl Broker {
             .schedule(deadline, Box::new(move || expire(broker, &timer_key)));
         Ok(RequestHandle { key, slot })
     }
+
     /// Validates and applies a host report; see [`ReportError`] for how it can be refused.
     pub(crate) fn report(&self, key: &RequestKey, report: HostReport) -> Result<(), ReportError> {
         if self.inner.reports_closed.load(Ordering::Acquire) {
             return Err(ReportError::Closed);
         }
         validate_report(&report)?;
-        let mut deferred = Deferred::default();
-        let result = self.apply_report(key, report, &mut deferred);
-        deferred.run();
-        result
+        self.apply_report(key, report)
     }
 
     /// Asks the host to stop one request. A request that is unknown or no longer outstanding is
-    /// left alone. The signal is sent even when the history write fails; that failure is returned.
-    pub fn cancel(&self, key: &RequestKey, reason: CancelReason) -> Result<(), PublishError> {
-        self.cancel_matching(reason, |candidate| candidate == key)
+    /// left alone.
+    pub fn cancel(&self, key: &RequestKey, reason: CancelReason) {
+        self.cancel_matching(reason, |candidate| candidate == key);
     }
 
-    pub fn cancel_session(
-        &self,
-        session_id: &str,
-        reason: CancelReason,
-    ) -> Result<(), PublishError> {
-        self.cancel_matching(reason, |key| key.session_id == session_id)
+    pub fn cancel_session(&self, session_id: &str, reason: CancelReason) {
+        self.cancel_matching(reason, |key| key.session_id == session_id);
     }
 
     /// Whether the runtime has shut down and stopped accepting publications. Outstanding requests
@@ -788,83 +775,54 @@ impl Broker {
     }
 
     /// Stops admission, signals every outstanding request, then closes the host queue.
-    pub fn close(&self) -> Result<(), PublishError> {
+    pub fn close(&self) {
         self.inner.closed.store(true, Ordering::Release);
-        let result = self.cancel_matching(CancelReason::Shutdown, |_| true);
+        self.cancel_matching(CancelReason::Shutdown, |_| true);
         // Closing last lets the host drain the cancel signals queued above before `recv` ends.
         self.inner.queue.close();
-        result
     }
 
     /// Outstanding requests plus settled ones whose outcome is still unknown.
-    pub fn pending(&self, session_id: &str) -> Result<Vec<RequestRecord>, PublishError> {
-        let (_, state) = self
-            .inner
-            .events
-            .read_state()
-            .map_err(|_| PublishError::Internal("inspection state unavailable"))?;
+    pub fn pending(&self, session_id: &str) -> Vec<RequestRecord> {
+        let state = self.lock_state();
         let mut records: Vec<_> = state
-            .requests
-            .values()
-            .filter(|record| {
-                record.session_id == session_id
-                    && (record.status.is_outstanding()
-                        || matches!(
-                            record.status,
-                            RequestStatus::Indeterminate | RequestStatus::TimedOut
-                        ))
-            })
-            .cloned()
+            .entries
+            .iter()
+            .filter(|(key, _)| key.session_id == session_id)
+            .map(|(_, entry)| entry.record.get())
             .collect();
         records.sort_by_key(|record| request_ordinal(&record.request_id));
-        Ok(records)
+        records
     }
 
     /// Discards the closed session's requests.
-    pub fn forget_session(&self, session_id: &str) -> Result<(), PublishError> {
-        let notifications = {
-            let mut entries = self.lock_entries();
-            entries.retain(|key, entry| {
-                let keep = key.session_id != session_id;
-                if !keep {
-                    entry.cancellation.cancel();
-                }
-                keep
-            });
-            self.inner.queue.retain(|event| match event {
-                HostEvent::Request(request) => request.session_id != session_id,
-                HostEvent::CancelRequested { .. } => true,
-            });
-            let session_id = session_id.to_owned();
-            self.inner
-                .events
-                .update_batch_deferred(
-                    move |state| {
-                        state.requests.retain(|key, _| key.session_id != session_id);
-                        state.settled.remove(&session_id);
-                    },
-                    Vec::new(),
-                )
-                .map_err(|_| PublishError::Internal("failed to remove request inspection state"))?
-        };
-        notifications.notify();
-        Ok(())
+    pub fn forget_session(&self, session_id: &str) {
+        let mut state = self.lock_state();
+        state.entries.retain(|key, entry| {
+            let keep = key.session_id != session_id;
+            if !keep {
+                entry.cancellation.cancel();
+            }
+            keep
+        });
+        state.settled.remove(session_id);
+        state.last_request.remove(session_id);
+        self.inner.queue.retain(|event| match event {
+            HostEvent::Request(request) => request.session_id != session_id,
+            HostEvent::CancelRequested { .. } => true,
+        });
     }
 
-    /// Records the request, enters it into the tracked set, and queues it for the host, all under
-    /// the caller's `entries` lock. The host can neither see the request before it is journaled
-    /// nor report on it before it is tracked, and its cancellation cannot be missed.
+    /// Enters the request into the tracked set and queues it for the host under the caller's
+    /// `state` lock, so the host cannot report on it before it is tracked and its cancellation
+    /// cannot be missed.
     fn register(
         &self,
-        entries: &mut Entries,
+        state: &mut BrokerState,
         publication: Publication,
         deferred: &mut Deferred,
-    ) -> Result<(RequestKey, Arc<RequestSlot>), PublishError> {
-        let request_id = self
-            .inner
-            .journal
-            .allocate_request_id(&publication.session_id)
-            .map_err(PublishError::Session)?;
+    ) -> (RequestKey, Arc<RequestSlot>) {
+        let request_id = state.allocate_request_id(&publication.session_id);
         let now = self.inner.clock.wall_now();
         let deadline = now
             .saturating_add_ms(u64::try_from(publication.timeout.as_millis()).unwrap_or(u64::MAX));
@@ -888,250 +846,108 @@ impl Broker {
             responder,
         };
         let record = RequestRecord::published(&request);
-        self.journal(None, &record, SessionEventType::CapabilityRequestPublished)
-            .map_err(PublishError::Session)?;
         let key = request.key();
-        let slot = RequestSlot::new(record.clone());
-        entries.insert(
+        let slot = RequestSlot::new(record);
+        state.entries.insert(
             key.clone(),
             Entry {
                 cancellation,
                 record: slot.clone(),
             },
         );
-        match self.update_inspection(entries, &record, "published") {
-            Ok(notifications) => deferred.notifications.push(notifications),
-            Err(message) => {
-                entries.remove(&key);
-                return Err(PublishError::Internal(message));
-            }
-        }
         deferred
             .wakes
             .extend(self.inner.queue.push(HostEvent::Request(Box::new(request))));
-        Ok((key, slot))
+        (key, slot)
     }
-    fn apply_report(
-        &self,
-        key: &RequestKey,
-        report: HostReport,
-        deferred: &mut Deferred,
-    ) -> Result<(), ReportError> {
-        let mut entries = self.lock_entries();
-        let Some(entry) = entries.get(key) else {
-            return Err(self.missing(key));
+
+    fn apply_report(&self, key: &RequestKey, report: HostReport) -> Result<(), ReportError> {
+        let mut state = self.lock_state();
+        let Some(entry) = state.entries.get(key) else {
+            return Err(state
+                .settled_status(key)
+                .map_or(ReportError::UnknownRequest, ReportError::AlreadyFinal));
         };
-        let before = entry.record.get();
-        let decision = report.decision_event();
-        let report_name = report.name();
-        let mut record = before.clone();
+        let mut record = entry.record.get();
         let violation = transition(&mut record, report, self.inner.limits.max_output_bytes)?;
         record.updated_at = self.inner.clock.wall_now();
-        let event_type = decision.unwrap_or_else(|| status_event(record.status));
-        // Record first: a report the history cannot hold must not change the request.
-        self.journal(Some(&before), &record, event_type)
-            .map_err(ReportError::Session)?;
-        entry.record.replace(record.clone());
-        let notification = self
-            .update_inspection(
-                &entries,
-                &record,
-                if decision.is_some() {
-                    report_name
-                } else {
-                    record.status.as_str()
-                },
-            )
-            .map_err(ReportError::Internal);
-        // `TimedOut` and `Indeterminate` stay registered so a late report can still arrive. A final
-        // request is removed even if the inspection update failed, so it cannot be reported again.
-        if record.status.is_final() {
-            entries.remove(key);
+        let final_status = record.status.is_final().then_some(record.status);
+        entry.record.replace(record);
+        // `TimedOut` and `Indeterminate` stay registered so a late report can still arrive.
+        if let Some(status) = final_status {
+            state.entries.remove(key);
+            state.record_settled(key, status, self.inner.limits.recent_per_session);
         }
-        deferred.notifications.push(notification?);
         // An output violation is reported after the failure was recorded, so the host sees an
         // error even though the request itself has settled.
         violation.map_or(Ok(()), Err)
     }
 
-    /// Signals every matching request, even if recording one of them fails.
-    fn cancel_matching(
-        &self,
-        reason: CancelReason,
-        matches: impl Fn(&RequestKey) -> bool,
-    ) -> Result<(), PublishError> {
+    fn cancel_matching(&self, reason: CancelReason, matches: impl Fn(&RequestKey) -> bool) {
         let mut deferred = Deferred::default();
-        let result = {
-            let entries = self.lock_entries();
-            let keys: Vec<_> = entries.keys().filter(|key| matches(key)).cloned().collect();
-            let mut failure = None;
+        {
+            let state = self.lock_state();
+            let keys: Vec<_> = state
+                .entries
+                .keys()
+                .filter(|key| matches(key))
+                .cloned()
+                .collect();
             for key in keys {
-                if let Err(error) = self.signal_cancel(&entries, &key, reason, &mut deferred) {
-                    failure.get_or_insert(error);
-                }
+                self.signal_cancel(&state, &key, reason, &mut deferred);
             }
-            failure.map_or(Ok(()), |error| Err(PublishError::Session(error)))
-        };
+        }
         deferred.run();
-        result
     }
 
-    /// The host is always told to stop. A history write failure is returned afterwards and is
-    /// also recorded on the session.
     fn signal_cancel(
         &self,
-        entries: &Entries,
+        state: &BrokerState,
         key: &RequestKey,
         reason: CancelReason,
         deferred: &mut Deferred,
-    ) -> Result<(), SessionError> {
-        let Some(entry) = entries.get(key) else {
-            return Ok(());
+    ) {
+        let Some(entry) = state.entries.get(key) else {
+            return;
         };
         let next = if reason == CancelReason::DeadlineExceeded {
             RequestStatus::TimedOut
         } else {
             RequestStatus::CancelRequested
         };
-        let before = entry.record.get();
+        let mut record = entry.record.get();
         // Idempotent: a request that already timed out, is indeterminate, or is already in the
         // target status is not signalled twice. A `CancelRequested` request can still time out.
-        if !before.status.is_outstanding() || before.status == next {
-            return Ok(());
+        if !record.status.is_outstanding() || record.status == next {
+            return;
         }
         entry.cancellation.cancel();
-        let mut record = before.clone();
         record.status = next;
         // The first reason wins, so a timeout after a turn cancel keeps `TurnCancelled`.
         record.cancel_reason.get_or_insert(reason);
         record.updated_at = self.inner.clock.wall_now();
-        let event_type = status_event(next);
-        let journaled = self.journal(Some(&before), &record, event_type);
         deferred
             .wakes
             .extend(self.inner.queue.push(HostEvent::CancelRequested {
                 key: key.clone(),
                 reason,
             }));
-        entry.record.replace(record.clone());
-        deferred
-            .notifications
-            .extend(self.update_inspection(entries, &record, next.as_str()).ok());
-        journaled
-    }
-
-    // Final requests leave `entries`, so a report for one is told apart from a report for an
-    // unknown ID by looking in the inspection state, which keeps recent settled records.
-    fn missing(&self, key: &RequestKey) -> ReportError {
-        match self.inner.events.read_state() {
-            Ok((_, state)) => state
-                .requests
-                .get(key)
-                .map_or(ReportError::UnknownRequest, |record| {
-                    ReportError::AlreadyFinal(record.status)
-                }),
-            Err(_) => ReportError::Internal("inspection state unavailable"),
-        }
+        entry.record.replace(record);
     }
 
     // Each critical section updates the map in single steps, so a poisoned lock is still consistent.
-    fn lock_entries(&self) -> MutexGuard<'_, Entries> {
+    fn lock_state(&self) -> MutexGuard<'_, BrokerState> {
         self.inner
-            .entries
+            .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Appends a request event. A publication carries the full request; later events carry only
-    /// what changed. Callers hold the entries lock, which keeps history in report order.
-    fn journal(
-        &self,
-        before: Option<&RequestRecord>,
-        record: &RequestRecord,
-        event_type: SessionEventType,
-    ) -> Result<(), SessionError> {
-        let payload = match before {
-            None => json!(PublishedPayload::from(record)),
-            Some(before) => json!(RequestChange::between(before, record)),
-        };
-        let draft = EventDraft {
-            event_type,
-            payload,
-            turn_id: record.turn_id.clone(),
-            request_id: Some(record.request_id.clone()),
-            host_operation_id: record.host_operation_id.clone(),
-            correlation_id: Some(record.correlation_id.clone()),
-            causation_id: record.causation_id.clone(),
-        };
-        self.inner.journal.append(&record.session_id, draft)
-    }
-
-    /// Updates the inspection state and queues a `request.<name>` event. The returned notifications must be
-    /// sent after the caller releases its locks. Settled records beyond `recent_per_session` are
-    /// evicted unless their request is still registered in `entries`.
-    fn update_inspection(
-        &self,
-        entries: &Entries,
-        record: &RequestRecord,
-        name: &'static str,
-    ) -> Result<PendingNotifications, &'static str> {
-        let limit = self.inner.limits.recent_per_session;
-        let summary = json!(record);
-        let settled = record.status.is_final();
-        let record = record.clone();
-        let key = record.key();
-        let scope = EventScope {
-            session: Some(key.session_id.clone()),
-            request: Some(key.request_id.clone()),
-        };
-        self.inner
-            .events
-            .update_batch_deferred(
-                move |state| {
-                    state.requests.insert(key.clone(), record);
-                    if settled {
-                        let recent = state.settled.entry(key.session_id.clone()).or_default();
-                        if !recent.contains(&key.request_id) {
-                            recent.push_back(key.request_id.clone());
-                        }
-                        while recent.len() > limit {
-                            if let Some(old) = recent.pop_front() {
-                                let old = RequestKey::new(&key.session_id, old);
-                                if !entries.contains_key(&old) {
-                                    state.requests.remove(&old);
-                                }
-                            }
-                        }
-                    }
-                },
-                vec![BatchEvent {
-                    topic: Topic::Request,
-                    scope,
-                    build: Box::new(move || {
-                        (
-                            EventData::Lifecycle {
-                                name: format!("request.{name}"),
-                                summary,
-                            },
-                            None,
-                        )
-                    }),
-                }],
-            )
-            .map_err(|_| "failed to publish request inspection state")
-    }
-
-    #[cfg(test)]
-    fn events(&self) -> &EventHub<RuntimeState> {
-        &self.inner.events
     }
 }
 
 // The deadline timer holds a weak reference so a pending deadline does not keep the broker alive.
 fn expire(broker: Weak<BrokerInner>, key: &RequestKey) {
     if let Some(inner) = broker.upgrade() {
-        // The request still times out if the history cannot record it.
-        let _ = (Broker { inner }).cancel(key, CancelReason::DeadlineExceeded);
+        (Broker { inner }).cancel(key, CancelReason::DeadlineExceeded);
     }
 }
 
@@ -1298,237 +1114,6 @@ pub(crate) fn request_ordinal(request_id: &str) -> Option<u64> {
     request_id.strip_prefix("request_")?.parse().ok()
 }
 
-/// Rebuilds request records from the in-memory history in publication order.
-///
-/// Fails with [`SessionError::InvalidHistory`] if a publication is malformed or duplicated, or a
-/// lifecycle event has no earlier publication or an unreadable payload.
-/// The effect of one event on a request record: its index in publication order and the status it
-/// had before, or `None` when the event published the request.
-#[allow(dead_code)]
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct RequestUpdate {
-    pub index: usize,
-    pub previous: Option<RequestStatus>,
-}
-
-/// Request records rebuilt one event at a time, in publication order.
-#[derive(Clone, Debug)]
-pub(crate) struct RequestReplay {
-    session_id: String,
-    records: Vec<RequestRecord>,
-    positions: BTreeMap<String, usize>,
-}
-
-impl RequestReplay {
-    pub fn new(session_id: &str) -> Self {
-        Self {
-            session_id: session_id.into(),
-            records: Vec::new(),
-            positions: BTreeMap::new(),
-        }
-    }
-
-    pub fn into_records(self) -> Vec<RequestRecord> {
-        self.records
-    }
-
-    pub fn position(&self, request_id: &str) -> Option<usize> {
-        self.positions.get(request_id).copied()
-    }
-
-    /// Applies one event and reports the request record it changed, if any. Events without a
-    /// request ID leave the replay unchanged.
-    pub fn apply(&mut self, event: &SessionEvent) -> Result<Option<RequestUpdate>, SessionError> {
-        let Some(request_id) = &event.request_id else {
-            return Ok(None);
-        };
-        let invalid = |message: &str| {
-            SessionError::InvalidHistory(format!("{} for {request_id}: {message}", event.event_id))
-        };
-        if event.event_type == SessionEventType::CapabilityRequestPublished {
-            let payload: PublishedPayload = serde_json::from_value(event.payload.clone())
-                .map_err(|error| invalid(&error.to_string()))?;
-            let correlation_id = event
-                .correlation_id
-                .clone()
-                .ok_or_else(|| invalid("missing correlation ID"))?;
-            let index = self.records.len();
-            if self.positions.insert(request_id.clone(), index).is_some() {
-                return Err(invalid("duplicate publication"));
-            }
-            self.records.push(RequestRecord {
-                request_id: request_id.clone(),
-                session_id: self.session_id.clone(),
-                turn_id: event.turn_id.clone(),
-                capability_id: payload.capability_id,
-                capability_version: payload.capability_version,
-                input: payload.input,
-                correlation_id,
-                causation_id: event.causation_id.clone(),
-                status: RequestStatus::Published,
-                host_operation_id: None,
-                approval_message: None,
-                progress: None,
-                output: None,
-                error: None,
-                cancel_reason: None,
-                late: false,
-                created_at: payload.created_at,
-                deadline: payload.deadline,
-                updated_at: event.timestamp,
-            });
-            Ok(Some(RequestUpdate {
-                index,
-                previous: None,
-            }))
-        } else if event.event_type.is_request_lifecycle() {
-            let index = self
-                .position(request_id)
-                .ok_or_else(|| invalid("no publication precedes it"))?;
-            let record = &mut self.records[index];
-            let previous = record.status;
-            let change: RequestChange = serde_json::from_value(event.payload.clone())
-                .map_err(|error| invalid(&error.to_string()))?;
-            change.apply(record);
-            // The host operation ID is stored on the event envelope, not in the change payload.
-            if event.host_operation_id.is_some() {
-                record.host_operation_id = event.host_operation_id.clone();
-            }
-            record.updated_at = event.timestamp;
-            Ok(Some(RequestUpdate {
-                index,
-                previous: Some(previous),
-            }))
-        } else {
-            Ok(None)
-        }
-    }
-}
-
-/// The payload of a publication event. It is the only event that stores the full request; the
-/// IDs live on the event envelope and every later event stores a [`RequestChange`].
-#[derive(Serialize, Deserialize)]
-struct PublishedPayload {
-    capability_id: String,
-    capability_version: String,
-    input: Json,
-    created_at: Timestamp,
-    deadline: Timestamp,
-}
-
-impl From<&RequestRecord> for PublishedPayload {
-    fn from(record: &RequestRecord) -> Self {
-        Self {
-            capability_id: record.capability_id.clone(),
-            capability_version: record.capability_version.clone(),
-            input: record.input.clone(),
-            created_at: record.created_at,
-            deadline: record.deadline,
-        }
-    }
-}
-
-/// The fields of a request record that one lifecycle event changed. An absent field is unchanged;
-/// a `null` field was cleared.
-#[derive(Serialize, Deserialize)]
-struct RequestChange {
-    status: RequestStatus,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
-    )]
-    approval_message: Option<Option<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
-    )]
-    progress: Option<Option<Progress>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
-    )]
-    output: Option<Option<Json>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
-    )]
-    error: Option<Option<HostError>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
-    )]
-    cancel_reason: Option<Option<CancelReason>>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    late: bool,
-}
-
-impl RequestChange {
-    fn between(before: &RequestRecord, after: &RequestRecord) -> Self {
-        fn changed<T: Clone + PartialEq>(
-            before: &Option<T>,
-            after: &Option<T>,
-        ) -> Option<Option<T>> {
-            (before != after).then(|| after.clone())
-        }
-        Self {
-            status: after.status,
-            approval_message: changed(&before.approval_message, &after.approval_message),
-            progress: changed(&before.progress, &after.progress),
-            output: changed(&before.output, &after.output),
-            error: changed(&before.error, &after.error),
-            cancel_reason: changed(&before.cancel_reason, &after.cancel_reason),
-            // `late` only ever turns on, so it is recorded once, by the event that set it.
-            late: after.late && !before.late,
-        }
-    }
-
-    fn apply(self, record: &mut RequestRecord) {
-        fn set<T>(field: &mut Option<T>, change: Option<Option<T>>) {
-            if let Some(value) = change {
-                *field = value;
-            }
-        }
-        record.status = self.status;
-        record.late |= self.late;
-        set(&mut record.approval_message, self.approval_message);
-        set(&mut record.progress, self.progress);
-        set(&mut record.output, self.output);
-        set(&mut record.error, self.error);
-        set(&mut record.cancel_reason, self.cancel_reason);
-    }
-}
-
-/// Distinguishes a field that is present but `null` from one that is absent.
-fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer).map(Some)
-}
-
-/// The event type that records a request entering `status`.
-fn status_event(status: RequestStatus) -> SessionEventType {
-    match status {
-        RequestStatus::Published => SessionEventType::CapabilityRequestPublished,
-        RequestStatus::Accepted => SessionEventType::HostRequestAccepted,
-        RequestStatus::AwaitingApproval => SessionEventType::HostRequestAwaitingApproval,
-        RequestStatus::Running => SessionEventType::HostRequestRunning,
-        RequestStatus::CancelRequested => SessionEventType::CapabilityRequestCancelRequested,
-        RequestStatus::Completed => SessionEventType::CapabilityRequestCompleted,
-        RequestStatus::Rejected => SessionEventType::HostRequestRejected,
-        RequestStatus::Failed => SessionEventType::CapabilityRequestFailed,
-        RequestStatus::Cancelled => SessionEventType::CapabilityRequestCancelled,
-        RequestStatus::TimedOut => SessionEventType::CapabilityRequestTimedOut,
-        RequestStatus::Indeterminate => SessionEventType::CapabilityRequestIndeterminate,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -1539,24 +1124,9 @@ mod tests {
 
     use super::*;
     use crate::cancellation::Cancellation;
-    use crate::capability::CapabilityDescriptor;
-    use crate::capability::{CapabilityErrorKind, Catalogue};
-    use crate::event::EventHub;
-
-    fn replay_requests(
-        session_id: &str,
-        history: &[Arc<SessionEvent>],
-    ) -> Result<Vec<RequestRecord>, SessionError> {
-        let mut replay = RequestReplay::new(session_id);
-        for event in history {
-            replay.apply(event)?;
-        }
-        Ok(replay.into_records())
-    }
+    use crate::capability::{CapabilityDescriptor, CapabilityErrorKind, Catalogue};
     use crate::queue::RecvTimeoutError;
-    use crate::runtime::RuntimeState;
-    use crate::session::{SessionError, SessionEvent, SessionEventType, SessionJournal};
-    use crate::time::{SystemClock, Timestamp};
+    use crate::time::SystemClock;
 
     fn catalogue() -> Arc<Catalogue> {
         let mut catalogue = Catalogue::new();
@@ -1579,23 +1149,14 @@ mod tests {
 
     struct Fixture {
         broker: Broker,
-        sessions: SessionJournal,
         session_id: String,
     }
 
     impl Fixture {
         fn new(limits: RequestLimits) -> Self {
-            let sessions = SessionJournal::new(Arc::new(SystemClock::new()));
-            let session_id = sessions.create("test", "offline").unwrap();
             Self {
-                broker: Broker::with_clock(
-                    EventHub::new(RuntimeState::default()),
-                    limits,
-                    sessions.clone(),
-                    Arc::new(SystemClock::new()),
-                ),
-                sessions,
-                session_id,
+                broker: Broker::with_clock(limits, Arc::new(SystemClock::new())),
+                session_id: "session_test".into(),
             }
         }
 
@@ -1719,181 +1280,6 @@ mod tests {
     }
 
     #[test]
-    fn history_records_only_what_each_event_changed_and_replays_the_record() {
-        let fixture = Fixture::new(RequestLimits::default());
-        let (handle, _) = fixture.publish();
-        for report in [
-            HostReport::Accepted {
-                host_operation_id: Some("op_1".into()),
-            },
-            HostReport::Progress(Progress {
-                fraction: Some(0.5),
-                message: None,
-            }),
-            HostReport::Completed {
-                output: json!({"painted": true}),
-            },
-        ] {
-            fixture.report("request_1", report).unwrap();
-        }
-        let live = handle.settled();
-        let history = fixture
-            .sessions
-            .shared_history(&fixture.session_id, 1)
-            .unwrap();
-        let request_events: Vec<_> = history
-            .iter()
-            .filter(|event| event.request_id.is_some())
-            .collect();
-        assert_eq!(request_events.len(), 4);
-        assert_eq!(request_events[0].payload["input"], json!({"color": "red"}));
-        assert!(
-            request_events[1..]
-                .iter()
-                .all(|event| event.payload.get("input").is_none())
-        );
-        assert_eq!(request_events[3].host_operation_id.as_deref(), Some("op_1"));
-        let replayed = replay_requests(&fixture.session_id, &history).unwrap();
-        let mut restored = replayed[0].clone();
-        restored.updated_at = live.updated_at;
-        assert_eq!(restored, live);
-    }
-
-    #[test]
-    fn replay_applies_fields_cleared_by_a_report() {
-        let fixture = Fixture::new(RequestLimits::default());
-        let (handle, _) = fixture.publish();
-        for report in [
-            HostReport::AwaitingApproval {
-                message: Some("confirm the color".into()),
-            },
-            HostReport::Accepted {
-                host_operation_id: None,
-            },
-            HostReport::AwaitingApproval { message: None },
-        ] {
-            fixture.report("request_1", report).unwrap();
-        }
-        let live = handle.slot.get();
-        assert_eq!(live.approval_message, None);
-        let history = fixture
-            .sessions
-            .shared_history(&fixture.session_id, 1)
-            .unwrap();
-        let mut restored = replay_requests(&fixture.session_id, &history)
-            .unwrap()
-            .remove(0);
-        restored.updated_at = live.updated_at;
-        assert_eq!(restored, live);
-    }
-
-    fn replayed_event(
-        sequence: u64,
-        request_id: &str,
-        event_type: SessionEventType,
-        payload: Json,
-    ) -> SessionEvent {
-        SessionEvent {
-            event_id: format!("event_{sequence}"),
-            session_id: "session_replay".into(),
-            sequence,
-            timestamp: Timestamp::now(),
-            event_type,
-            schema_version: crate::session::EVENT_SCHEMA_VERSION,
-            turn_id: Some("turn_1".into()),
-            request_id: Some(request_id.into()),
-            host_operation_id: None,
-            correlation_id: Some("turn_1".into()),
-            causation_id: None,
-            payload,
-        }
-    }
-
-    fn published(sequence: u64, request_id: &str) -> SessionEvent {
-        let now = Timestamp::now();
-        replayed_event(
-            sequence,
-            request_id,
-            SessionEventType::CapabilityRequestPublished,
-            json!(PublishedPayload {
-                capability_id: "test.paint".into(),
-                capability_version: "1".into(),
-                input: json!({"color": "red"}),
-                created_at: now,
-                deadline: now,
-            }),
-        )
-    }
-
-    fn timed_out(sequence: u64, request_id: &str) -> SessionEvent {
-        replayed_event(
-            sequence,
-            request_id,
-            SessionEventType::CapabilityRequestTimedOut,
-            json!({"status": "timed_out", "cancel_reason": "deadline_exceeded"}),
-        )
-    }
-
-    #[test]
-    fn replay_keeps_late_outcomes_settled_and_marked_late() {
-        let history = [
-            published(1, "request_1"),
-            timed_out(2, "request_1"),
-            replayed_event(
-                3,
-                "request_1",
-                SessionEventType::CapabilityRequestCompleted,
-                json!({"status": "completed", "output": {"painted": true}, "late": true}),
-            ),
-        ]
-        .map(Arc::new);
-        let replayed = replay_requests("session_replay", &history).unwrap();
-        let record = &replayed[0];
-        assert_eq!(record.status, RequestStatus::Completed);
-        assert!(record.late);
-        assert_eq!(record.output, Some(json!({"painted": true})));
-    }
-
-    #[test]
-    fn replay_rejects_inconsistent_request_histories() {
-        let mut uncorrelated = published(1, "request_1");
-        uncorrelated.correlation_id = None;
-        let mut malformed_publication = published(1, "request_1");
-        malformed_publication.payload = json!({"capability_id": 3});
-        let malformed_change = replayed_event(
-            2,
-            "request_1",
-            SessionEventType::HostRequestRunning,
-            json!({"status": "sleeping"}),
-        );
-        for (history, expected) in [
-            (
-                vec![timed_out(1, "request_1")],
-                "no publication precedes it",
-            ),
-            (
-                vec![published(1, "request_1"), published(2, "request_1")],
-                "duplicate publication",
-            ),
-            (vec![uncorrelated], "missing correlation ID"),
-            (vec![malformed_publication], "invalid type"),
-            (
-                vec![published(1, "request_1"), malformed_change],
-                "unknown variant",
-            ),
-        ] {
-            let history: Vec<_> = history.into_iter().map(Arc::new).collect();
-            match replay_requests("session_replay", &history) {
-                Err(SessionError::InvalidHistory(message)) => {
-                    assert!(message.contains(expected), "{message}");
-                }
-                Err(error) => panic!("unexpected error: {error}"),
-                Ok(_) => panic!("history was accepted: {expected}"),
-            }
-        }
-    }
-
-    #[test]
     fn reports_must_follow_the_lifecycle() {
         let fixture = Fixture::new(RequestLimits::default());
         let (handle, _) = fixture.publish();
@@ -1926,7 +1312,6 @@ mod tests {
         let (handle, _) = fixture.publish();
         fixture.report("request_1", HostReport::Running).unwrap();
         let before = handle.slot.get();
-        let recorded = fixture.sessions.history(&fixture.session_id, 1).unwrap();
         for invalid in [
             HostReport::Progress(Progress {
                 fraction: None,
@@ -1959,15 +1344,6 @@ mod tests {
             ));
         }
         assert_eq!(handle.slot.get(), before);
-        assert_eq!(
-            fixture
-                .sessions
-                .history(&fixture.session_id, 1)
-                .unwrap()
-                .events
-                .len(),
-            recorded.events.len()
-        );
     }
 
     #[test]
@@ -2012,10 +1388,7 @@ mod tests {
         let fixture = Fixture::new(RequestLimits::default());
         let (handle, request) = fixture.publish();
         let key = fixture.key("request_1");
-        fixture
-            .broker
-            .cancel(&key, CancelReason::TurnCancelled)
-            .unwrap();
+        fixture.broker.cancel(&key, CancelReason::TurnCancelled);
         assert!(request.cancellation.is_cancelled());
         assert_eq!(status(&handle), RequestStatus::CancelRequested);
         assert!(matches!(
@@ -2025,10 +1398,7 @@ mod tests {
                 reason: CancelReason::TurnCancelled,
             }) if cancelled == key
         ));
-        fixture
-            .broker
-            .cancel(&key, CancelReason::TurnCancelled)
-            .unwrap();
+        fixture.broker.cancel(&key, CancelReason::TurnCancelled);
         assert!(fixture.broker.queue().is_empty());
         fixture.report("request_1", HostReport::Cancelled).unwrap();
         assert_eq!(handle.settled().status, RequestStatus::Cancelled);
@@ -2037,17 +1407,9 @@ mod tests {
     #[test]
     fn deadlines_time_out_and_late_outcomes_are_marked_late() {
         let clock = Arc::new(crate::time::ManualClock::new());
-        let sessions = SessionJournal::new(clock.clone());
-        let session_id = sessions.create("test", "offline").unwrap();
         let fixture = Fixture {
-            broker: Broker::with_clock(
-                EventHub::with_clock(RuntimeState::default(), clock.clone()),
-                RequestLimits::default(),
-                sessions.clone(),
-                clock.clone(),
-            ),
-            sessions,
-            session_id,
+            broker: Broker::with_clock(RequestLimits::default(), clock.clone()),
+            session_id: "session_test".into(),
         };
         let handle = fixture
             .broker
@@ -2097,7 +1459,7 @@ mod tests {
         ));
         let queue = fixture.broker.queue();
         assert!(queue.recv().is_some());
-        fixture.broker.close().unwrap();
+        fixture.broker.close();
         assert!(matches!(
             queue.recv(),
             Some(HostEvent::CancelRequested {
@@ -2119,15 +1481,6 @@ mod tests {
     #[test]
     fn a_request_refused_before_publication_leaves_no_trace() {
         let fixture = Fixture::new(RequestLimits::default());
-        let recorded = || {
-            fixture
-                .sessions
-                .history(&fixture.session_id, 1)
-                .unwrap()
-                .events
-                .len()
-        };
-        let before = recorded();
         let cancelled = fixture.publication(json!({"color": "red"}), Duration::from_secs(60));
         cancelled.turn_cancellation.cancel();
         assert!(matches!(
@@ -2140,15 +1493,8 @@ mod tests {
                 .publish(fixture.publication(json!({"color": "red"}), Duration::ZERO)),
             Err(PublishError::TimedOut)
         ));
-        assert_eq!(recorded(), before);
         assert!(fixture.broker.queue().is_empty());
-        assert!(
-            fixture
-                .broker
-                .pending(&fixture.session_id)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(fixture.broker.pending(&fixture.session_id).is_empty());
         fixture.publish();
     }
 
@@ -2164,21 +1510,15 @@ mod tests {
         for id in ["request_1", "request_3"] {
             fixture.report(id, HostReport::Cancelled).unwrap();
         }
-        let (_, state) = fixture.broker.events().read_state().unwrap();
-        let ids: Vec<_> = state
-            .requests
-            .keys()
-            .map(|key| key.request_id.clone())
-            .collect();
-        assert_eq!(ids, ["request_2", "request_3"]);
         assert!(matches!(
             fixture.report("request_1", HostReport::Running),
             Err(ReportError::UnknownRequest)
         ));
-        assert_eq!(
-            fixture.broker.pending(&fixture.session_id).unwrap().len(),
-            1
-        );
+        assert!(matches!(
+            fixture.report("request_3", HostReport::Running),
+            Err(ReportError::AlreadyFinal(RequestStatus::Cancelled))
+        ));
+        assert_eq!(fixture.broker.pending(&fixture.session_id).len(), 1);
     }
 
     #[test]

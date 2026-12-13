@@ -13,9 +13,8 @@ use std::time::Duration;
 use combob::agent::capabilities::catalogue;
 use combob::agent::dispatch::{Dispatcher, state_summary};
 use combob::agent::host::AgentHost;
-use combob_agent::broker::RequestStatus;
-use combob_agent::event::WakeCallback;
 use combob_agent::model::{ModelResponse, Script, ScriptedProvider, ToolCall};
+use combob_agent::queue::WakeCallback;
 use combob_workflow::operator::operators;
 use combob_workflow::{NodeId, ParamValue, Workbench, Workflow};
 use serde_json::{Value as Json, json};
@@ -100,16 +99,14 @@ impl Fixture {
         }
     }
 
-    /// The request records currently visible in the session's runtime scope.
-    fn requests(&self) -> Vec<combob_agent::broker::RequestRecord> {
+    /// The current session's live conversation.
+    fn conversation(&self) -> combob_agent::agent::Conversation {
+        let session = self.host.session.as_deref().expect("open session");
         self.host
             .runtime()
             .expect("session runtime")
-            .inspector()
-            .snapshot(&combob_agent::event::Scope::Runtime)
-            .unwrap()
-            .value
-            .requests
+            .conversation(session)
+            .expect("session conversation")
     }
 }
 
@@ -429,7 +426,12 @@ async fn a_proposal_outside_the_schema_is_never_applied() {
     fixture.turn("sharpen it").await;
 
     assert!(fixture.bench.workflow().is_empty());
-    assert!(fixture.requests().is_empty());
+    assert_eq!(
+        fixture.tool_result(0)["error"]["code"],
+        json!("invalid_arguments")
+    );
+    let actions = &fixture.conversation().turns[0].messages[1].actions;
+    assert!(actions.iter().all(|action| action.request_id.is_none()));
     assert!(fixture.host.session.is_some());
 }
 
@@ -440,22 +442,10 @@ async fn connecting_again_discards_the_previous_session() {
     fixture.turn("hello").await;
 
     fixture.connect(vec![reply("second")]);
-    let session = fixture.host.session.clone().unwrap();
     fixture.turn("hello again").await;
 
     // The turn ran on the new session and its outcome is the new provider's reply.
-    let transcript = fixture
-        .host
-        .runtime()
-        .unwrap()
-        .inspector()
-        .snapshot(&combob_agent::event::Scope::Runtime)
-        .unwrap()
-        .value
-        .conversations
-        .into_iter()
-        .find(|conversation| conversation.session_id == session)
-        .expect("the new session has a conversation");
+    let transcript = fixture.conversation();
     assert_eq!(transcript.turns.len(), 1);
     assert_eq!(transcript.turns[0].messages[1].text, "second");
 }
@@ -479,12 +469,7 @@ async fn a_host_request_wakes_the_window() {
     // sleeping event loop learns about the request without polling.
     assert!(wakes.load(Ordering::Relaxed) > 0);
     assert_eq!(fixture.bench.workflow().len(), 1);
-    assert!(
-        fixture
-            .requests()
-            .iter()
-            .all(|record| record.status == RequestStatus::Completed)
-    );
+    assert_eq!(fixture.tool_result(0)["status"], json!("completed"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

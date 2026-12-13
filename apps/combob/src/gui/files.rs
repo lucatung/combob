@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
-use combob_agent::event::WakeCallback;
+use combob_agent::queue::WakeCallback;
 use combob_utils::i18n::{LocalizedDynamicText, localized};
 use combob_workflow::Workflow;
 use combob_workflow::document::{self, DocumentError, EXTENSION};

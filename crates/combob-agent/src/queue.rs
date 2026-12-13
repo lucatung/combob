@@ -13,8 +13,11 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use crate::broker::{CancelReason, CapabilityRequest, RequestKey};
-use crate::event::WakeCallback;
 use crate::wake::WakerSet;
+
+/// Callback invoked when the host queue becomes readable. It runs outside queue locks on the
+/// publishing thread, so it should return quickly.
+pub type WakeCallback = Arc<dyn Fn() + Send + Sync>;
 
 /// What the host receives from [`HostEventQueue`].
 #[derive(Clone, Debug)]

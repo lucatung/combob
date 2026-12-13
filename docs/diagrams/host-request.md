@@ -9,13 +9,11 @@ sequenceDiagram
     participant Queue as Host event queue
     participant Host as Host dispatcher
     participant Ops as Host operation
-    participant Inspector
     Agent->>Broker: Publish proposal with turn, causation, and timeout
     Broker->>Broker: Validate input schema and size limit
     alt Invalid input
         Broker-->>Agent: Validation error (never reaches the host)
     else Valid
-        Broker->>Inspector: Record request as published
         Broker->>Queue: Check for room, then push CapabilityRequest
         Queue-->>Host: "Wake callback, outside Combo Bee locks"
         Host->>Queue: try_recv / drain / recv / poll_recv
@@ -35,7 +33,6 @@ sequenceDiagram
         opt Report refused
             Broker-->>Host: ReportError (request unchanged, except oversized output fails it)
         end
-        Broker->>Inspector: Record each lifecycle change
         Broker-->>Agent: Settled record
     end
     Note over Broker,Host: When the deadline passes, the request is timed_out and the host receives CancelRequested

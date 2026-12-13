@@ -14,7 +14,7 @@ use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -26,16 +26,17 @@ use crate::broker::{
 };
 use crate::cancellation::{Cancellation, WaitCancelled};
 use crate::capability::{Catalogue, SharedCatalogue};
-use crate::event::{BatchEvent, EventData, EventHub, EventScope, PendingNotifications, Topic};
 use crate::model::{
     GenerationSettings, InputItem, ModelError, ModelErrorClass, ModelEvent, ModelProvider,
     ModelRequest, ModelResponse, ToolCall, ToolDefinition, Usage,
 };
 use crate::queue::{HostEvent, HostEventQueue};
-use crate::runtime::{Executor, RuntimeError, RuntimeState};
-use crate::session::{EventDraft, SessionError, SessionEventType, SessionJournal};
+use crate::runtime::{Executor, RuntimeError};
 use crate::time::{Clock, Sleep};
 use crate::wake::WakerSet;
+
+// Process-wide, so two runtimes created in the same millisecond still get different session IDs.
+static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 
 /// Bounds that keep one turn, and the turns of one session, finite.
 ///
@@ -171,7 +172,7 @@ pub struct TranscriptMessage {
     pub completed: bool,
 }
 
-/// The inspection record of one turn: its messages, counters, and result.
+/// The live record of one turn: its messages, counters, and result.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TurnRecord {
     pub turn_id: String,
@@ -187,10 +188,10 @@ pub struct TurnRecord {
     pub error: Option<AgentError>,
 }
 
-/// Maximum turns retained in a live inspection [`Conversation`] before the oldest are dropped.
+/// Maximum turns retained in a live [`Conversation`] before the oldest are dropped.
 const MAX_CONVERSATION_TURNS: usize = 256;
 
-/// A session's inspectable transcript, kept in sync with live events.
+/// A session's live transcript, updated as turns run.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Conversation {
     pub session_id: String,
@@ -734,21 +735,22 @@ struct Session {
     /// Turns currently running, keyed by turn ID.
     active: BTreeMap<String, ActiveTurn>,
     closed: bool,
+    last_turn: u64,
     /// Flat Responses API transcript shared across turns in this session.
     transcript: Arc<Mutex<Vec<InputItem>>>,
+    /// Live conversation transcript read by the host.
+    conversation: Arc<Mutex<Conversation>>,
 }
 
 /// Runs sessions and their turns: admission, scheduling on the internal executor, and shutdown.
 #[derive(Clone)]
 pub(crate) struct AgentEngine {
-    events: EventHub<RuntimeState>,
     broker: Broker,
     capabilities: SharedCatalogue,
-    journal: SessionJournal,
     clock: Arc<dyn Clock>,
     executor: Arc<Executor>,
     /// The open sessions. This lock guards admission and each session's set of active turns; do
-    /// not hold it across notifications or while waiting on a turn.
+    /// not hold it while waiting on a turn.
     sessions: Arc<Mutex<BTreeMap<String, Session>>>,
     /// Set by `cancel_all` at shutdown; once set, no new session or turn is admitted.
     closed: Cancellation,
@@ -756,18 +758,14 @@ pub(crate) struct AgentEngine {
 
 impl AgentEngine {
     pub fn new(
-        events: EventHub<RuntimeState>,
         broker: Broker,
         capabilities: SharedCatalogue,
-        journal: SessionJournal,
         clock: Arc<dyn Clock>,
         executor: Arc<Executor>,
     ) -> Self {
         Self {
-            events,
             broker,
             capabilities,
-            journal,
             clock,
             executor,
             sessions: Arc::default(),
@@ -816,39 +814,30 @@ impl AgentEngine {
         if self.closed.is_cancelled() {
             return Err(RuntimeError::Closed);
         }
-        let id = self.journal.create(provider_id, &config.model)?;
-        let conversation = Arc::new(Conversation::new(&id));
-        let summary = json!({"session_id": id});
-        // State is updated now but subscribers are only notified after the session lock is
-        // released, so waking them never runs foreign code under that lock.
-        let notifications = self
-            .events
-            .update_batch_deferred(
-                {
-                    let id = id.clone();
-                    move |state| {
-                        state.conversations.insert(id, conversation);
-                    }
-                },
-                vec![BatchEvent {
-                    topic: Topic::Conversation,
-                    scope: scope(&id),
-                    build: Box::new(move || lifecycle("session.opened", summary)),
-                }],
-            )
-            .map_err(RuntimeError::Inspection)?;
+        let id = format!(
+            "session_{:x}_{:x}_{:x}",
+            self.clock.wall_now().unix_ms(),
+            std::process::id(),
+            NEXT_SESSION.fetch_add(1, Ordering::Relaxed)
+        );
         sessions.insert(
             id.clone(),
             Session {
                 config: Arc::new(config),
                 active: BTreeMap::new(),
                 closed: false,
+                last_turn: 0,
                 transcript: Arc::new(Mutex::new(Vec::new())),
+                conversation: Arc::new(Mutex::new(Conversation::new(&id))),
             },
         );
-        drop(sessions);
-        notifications.notify();
         Ok(id)
+    }
+
+    pub fn conversation(&self, id: &str) -> Option<Conversation> {
+        let conversation = self.sessions.lock().ok()?.get(id)?.conversation.clone();
+        let guard = conversation.lock().unwrap_or_else(PoisonError::into_inner);
+        Some(guard.clone())
     }
 
     pub fn start(&self, request: TurnRequest) -> Result<TurnHandle, RuntimeError> {
@@ -877,16 +866,15 @@ impl AgentEngine {
                 state.config.limits.max_concurrent_turns
             )));
         }
-        let turn_id = self
-            .journal
-            .allocate_turn_id(&request.session_id)
-            .map_err(RuntimeError::Session)?;
+        state.last_turn += 1;
+        let turn_id = format!("turn_{}", state.last_turn);
         // A child token lets the caller's token cancel the turn without the handle's cancel
         // (or drop) cancelling the caller's token.
         let cancellation = request.cancellation.child();
         let slot = TurnSlot::new(self.clock.clone());
         let config = state.config.clone();
         let transcript = state.transcript.clone();
+        let conversation = state.conversation.clone();
         // Registered before the task exists so cancel_session and close_session see the turn
         // from the moment it is admitted.
         state.active.insert(
@@ -926,6 +914,7 @@ impl AgentEngine {
             config,
             catalogue,
             transcript,
+            conversation,
             tools,
             request,
             current_response_start: 0,
@@ -982,16 +971,7 @@ impl AgentEngine {
             .lock()
             .map_err(|_| RuntimeError::Agent("session lock poisoned".into()))?
             .remove(id);
-        self.events
-            .update(
-                Topic::Conversation,
-                scope(id),
-                |state| {
-                    state.conversations.remove(id);
-                },
-                |_| lifecycle("session.removed", json!({"session_id": id})),
-            )
-            .map_err(RuntimeError::Inspection)
+        Ok(())
     }
 
     pub fn check_provider(
@@ -1013,29 +993,13 @@ impl AgentEngine {
         // Enter the executor's Tokio context so bundled HTTP providers run on the same runtime
         // as turns and share their connection pool.
         let _guard = self.executor.enter();
-        let result = guarded(|| config.provider.check(&config.model))
+        guarded(|| config.provider.check(&config.model))
             .map_err(|error| RuntimeError::Agent(error.to_string()))?
-            .map_err(|error| RuntimeError::Agent(error.to_string()))?;
-        if let Some(status) = result {
-            self.events
-                .update(
-                    Topic::Model,
-                    scope(id),
-                    |_| {},
-                    |_| {
-                        lifecycle(
-                            "provider.status_changed",
-                            json!({"provider": config.provider.id(), "status": status}),
-                        )
-                    },
-                )
-                .map_err(RuntimeError::Inspection)?;
-        }
-        Ok(result)
+            .map_err(|error| RuntimeError::Agent(error.to_string()))
     }
 
     pub fn close_session(&self, id: &str) -> Result<(), RuntimeError> {
-        let active = {
+        let (active, conversation) = {
             let mut sessions = self
                 .sessions
                 .lock()
@@ -1045,11 +1009,12 @@ impl AgentEngine {
                 .filter(|session| !session.closed)
                 .ok_or_else(|| RuntimeError::Agent("session not found".into()))?;
             session.closed = true;
-            session
+            let active = session
                 .active
                 .values()
                 .map(|active| (active.cancellation.clone(), active.outcome.clone()))
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (active, session.conversation.clone())
         };
         // Waiting happens outside the session lock because each finishing turn takes it to
         // deregister itself.
@@ -1057,18 +1022,11 @@ impl AgentEngine {
             cancellation.cancel();
             slot.wait()?;
         }
-        self.events
-            .update(
-                Topic::Conversation,
-                scope(id),
-                |state| {
-                    if let Some(conversation) = state.conversations.get_mut(id) {
-                        Arc::make_mut(conversation).closed = true;
-                    }
-                },
-                |_| lifecycle("session.closed", json!({"session_id": id})),
-            )
-            .map_err(RuntimeError::Inspection)
+        conversation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .closed = true;
+        Ok(())
     }
 
     pub fn cancel_all(&self) {
@@ -1105,14 +1063,12 @@ impl AgentEngine {
 }
 
 /// The state of one turn, owned by the task that drives it.
-///
-/// Two records are kept: the journal is the durable history, while `record` is the inspection
-/// transcript that is republished to subscribers after each change.
 struct TurnRunner {
     agents: AgentEngine,
     config: Arc<SessionConfig>,
     catalogue: Arc<Catalogue>,
     transcript: Arc<Mutex<Vec<InputItem>>>,
+    conversation: Arc<Mutex<Conversation>>,
     tools: Arc<ToolCatalogue>,
     request: TurnRequest,
     record: TurnRecord,
@@ -1144,38 +1100,12 @@ impl TurnRunner {
             },
         };
         self.record.state = TurnState::Finished;
-        // Journal first: if the completion cannot be recorded, the turn is reported as failed
-        // instead of claiming a result that history will not show.
-        let completion = self.record_event(
-            SessionEventType::TurnCompleted,
-            completion_payload(&self.record),
-            None,
-        );
-        if let Err(error) = &completion {
-            self.record.status = TurnStatus::Failed;
-            self.record.error = Some(error.clone());
+        self.sync_conversation();
+        if let Ok(mut sessions) = self.agents.sessions.lock()
+            && let Some(session) = sessions.get_mut(&self.request.session_id)
+        {
+            session.active.remove(&self.record.turn_id);
         }
-        // Publishing the final state and releasing the turn's active slot happen under one hold of
-        // the session lock, so anyone acting on `turn.finished` finds the turn no longer active.
-        // Subscribers are only woken after the lock is gone.
-        let published = {
-            let mut sessions = self
-                .agents
-                .sessions
-                .lock()
-                .map_err(|_| RuntimeError::Agent("session lock poisoned".into()))?;
-            let published = self.publish_deferred("turn.finished", json!({
-                "turn_id": self.record.turn_id, "status": self.record.status, "error": self.record.error
-            }));
-            if let Some(session) = sessions.get_mut(&self.request.session_id) {
-                session.active.remove(&self.record.turn_id);
-            }
-            published
-        };
-        published
-            .map_err(|error| RuntimeError::Agent(error.to_string()))?
-            .notify();
-        completion.map_err(|error| RuntimeError::Agent(error.to_string()))?;
         Ok(TurnOutcome {
             turn_id: self.record.turn_id,
             status: self.record.status,
@@ -1222,86 +1152,16 @@ impl TurnRunner {
         Ok(())
     }
 
-    fn publish(&self, name: &str, summary: Json) -> Result<(), AgentError> {
-        self.publish_deferred(name, summary)?.notify();
-        Ok(())
+    fn sync_conversation(&self) {
+        self.conversation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .record_turn(self.record.clone());
     }
 
-    fn record_event(
-        &self,
-        event_type: SessionEventType,
-        payload: Json,
-        causation_id: Option<String>,
-    ) -> Result<(), AgentError> {
-        let draft = EventDraft::new(event_type, payload)
-            .in_turn(&self.record.turn_id)
-            .caused_by(causation_id);
-        self.agents
-            .journal
-            .append(&self.request.session_id, draft)
-            .map_err(journal_error)
-    }
-
-    /// Replaces this turn's record in the shared conversation and queues a lifecycle event.
-    /// The caller must call `notify` on the result once it holds no locks.
-    fn publish_deferred(
-        &self,
-        name: &str,
-        summary: Json,
-    ) -> Result<PendingNotifications, AgentError> {
-        let record = self.record.clone();
-        let session = &self.request.session_id;
-        let name = name.to_owned();
-        self.agents
-            .events
-            .update_batch_deferred(
-                |state| {
-                    if let Some(conversation) = state.conversations.get_mut(session) {
-                        Arc::make_mut(conversation).record_turn(record);
-                    }
-                },
-                vec![BatchEvent {
-                    topic: Topic::Conversation,
-                    scope: scope(session),
-                    build: Box::new(move || lifecycle(&name, summary)),
-                }],
-            )
-            .map_err(inspection)
-    }
-
-    fn state(&mut self, state: TurnState) -> Result<(), AgentError> {
+    fn state(&mut self, state: TurnState) {
         self.record.state = state;
-        self.publish(
-            "turn.state",
-            json!({"turn_id": self.record.turn_id, "state": state}),
-        )
-    }
-
-    /// Emits a diagnostic event only. It changes no conversation state and is not journaled.
-    fn diagnostic(
-        &self,
-        topic: Topic,
-        name: &str,
-        build: impl FnOnce() -> (Json, Option<Json>),
-    ) -> Result<(), AgentError> {
-        self.agents
-            .events
-            .update(
-                topic,
-                scope(&self.request.session_id),
-                |_| {},
-                |_| {
-                    let (summary, full) = build();
-                    (
-                        EventData::Lifecycle {
-                            name: name.into(),
-                            summary,
-                        },
-                        full,
-                    )
-                },
-            )
-            .map_err(inspection)
+        self.sync_conversation();
     }
 
     /// Spends one consecutive repair attempt on `error`, or fails the turn with `budget` when none
@@ -1316,37 +1176,7 @@ impl TurnRunner {
         }
         self.consecutive_repairs += 1;
         self.record.repairs += 1;
-        self.state(TurnState::Repairing)?;
-        self.diagnostic(Topic::Agent, "agent.repair", || {
-            (
-                json!({
-                    "turn_id": self.record.turn_id, "attempt": self.record.repairs, "error": error
-                }),
-                None,
-            )
-        })
-    }
-
-    /// Journals whatever the model streamed before the call failed or was abandoned, marked
-    /// incomplete, so history keeps text that users already saw.
-    fn record_partial_assistant(&self, message_id: &str) -> Result<(), AgentError> {
-        let message = self
-            .record
-            .messages
-            .last()
-            .expect("assistant message exists");
-        if !message.text.is_empty() {
-            self.record_event(
-                SessionEventType::AssistantMessage,
-                json!({
-                    "message_id": message_id,
-                    "content": message.text,
-                    "tool_calls": [],
-                    "completed": false
-                }),
-                None,
-            )?;
-        }
+        self.state(TurnState::Repairing);
         Ok(())
     }
 
@@ -1360,56 +1190,24 @@ impl TurnRunner {
             .expect("action exists")
     }
 
-    fn update_action(&mut self, status: &str, result: Option<Json>) -> Result<(), AgentError> {
+    fn update_action(&mut self, status: &str, result: Option<Json>) {
         let card = self.current_action();
         card.state = status.into();
         card.result = result;
-        let summary = json!(card);
-        self.publish("action.updated", summary)
-    }
-
-    /// A capability action's outcome is already in its request events, so only actions without a
-    /// request record their result.
-    fn finish_action(&mut self, status: &str, result: Json) -> Result<(), AgentError> {
-        let card = self.current_action();
-        if card.request_id.is_none() {
-            let action_id = card.action_id.clone();
-            self.record_event(
-                SessionEventType::ActionCompleted,
-                json!({"action_id": action_id, "state": status, "result": result}),
-                Some(action_id),
-            )?;
-        }
-        self.update_action(status, Some(result))
+        self.sync_conversation();
     }
 }
 
 impl TurnRunner {
     async fn drive(&mut self) -> Result<String, AgentError> {
-        self.record_event(SessionEventType::TurnStarted, json!({}), None)?;
-        // The user's message must survive a crash before the model sees it.
-        self.record_event(
-            SessionEventType::UserMessage,
-            json!({
-                "message_id": self.record.messages[0].message_id,
-                "content": self.request.text
-            }),
-            None,
-        )?;
-        self.publish("turn.started", json!({"turn_id": self.record.turn_id}))?;
-        self.publish(
-            "message.user",
-            json!({
-                "message_id": self.record.messages[0].message_id, "text": self.request.text
-            }),
-        )?;
+        self.sync_conversation();
         self.push_transcript_item(InputItem::user(self.request.text.clone()))?;
         loop {
             self.check()?;
             if self.record.model_calls >= self.config.limits.max_model_calls {
                 return Err(AgentError::new("budget", "model request limit reached"));
             }
-            self.state(TurnState::Thinking)?;
+            self.state(TurnState::Thinking);
             let input = self.snapshot_transcript()?;
             let instructions = self.instructions();
             self.record.model_calls += 1;
@@ -1418,36 +1216,29 @@ impl TurnRunner {
                 self.record.turn_id, self.record.model_calls
             );
             self.record.messages.push(TranscriptMessage {
-                message_id: message_id.clone(),
+                message_id,
                 role: "assistant".into(),
                 text: String::new(),
                 reasoning: String::new(),
                 actions: vec![],
                 completed: false,
             });
-            let response = match self.model(instructions, input, &message_id).await {
+            let response = match self.model(instructions, input).await {
                 Ok(response) => response,
                 // A malformed response is the only model failure the model can fix: keep what was
                 // streamed, spend a repair, and tell the model what was wrong.
                 Err(error) if error.code == "invalid_response" => {
-                    self.record_partial_assistant(&message_id)?;
                     self.repair(error.clone())?;
                     self.push_transcript_item(InputItem::user(format!(
                         "Repair the malformed response: {error}"
                     )))?;
                     continue;
                 }
-                Err(error) => {
-                    self.record_partial_assistant(&message_id)?;
-                    return Err(error);
-                }
+                Err(error) => return Err(error),
             };
             // A response that completes after cancellation or the deadline is not acted on, and
             // no tool call from it is proposed.
-            if let Err(error) = self.check() {
-                self.record_partial_assistant(&message_id)?;
-                return Err(error);
-            }
+            self.check()?;
             {
                 let message = self
                     .record
@@ -1458,21 +1249,7 @@ impl TurnRunner {
                 message.reasoning = response.reasoning.clone();
                 message.completed = true;
             }
-            self.record_event(
-                SessionEventType::AssistantMessage,
-                json!({
-                    "message_id": message_id,
-                    "content": response.text,
-                    "completed": true
-                }),
-                None,
-            )?;
-            self.publish(
-                "assistant.message_completed",
-                json!({
-                    "message_id": message_id, "text": response.text, "reasoning": response.reasoning
-                }),
-            )?;
+            self.sync_conversation();
             {
                 let mut transcript = self
                     .transcript
@@ -1513,34 +1290,15 @@ impl TurnRunner {
                         request_id: None,
                         result: None,
                     });
-                self.record_event(
-                    SessionEventType::CapabilityProposed,
-                    json!({
-                        "message_id": message_id,
-                        "action_id": action_id,
-                        "call_id": call.id,
-                        "name": call.name,
-                        "arguments": call.arguments
-                    }),
-                    Some(action_id.clone()),
-                )?;
-                self.publish("action.proposed", json!({
-                    "action_id": action_id, "name": call.name, "arguments_summary": bounded_summary(&call.arguments)
-                }))?;
-                self.state(TurnState::AwaitingHost)?;
+                self.state(TurnState::AwaitingHost);
                 let result = self.action(&call, &action_id).await;
                 let result = match result {
                     Ok(result) => result,
-                    // These errors end the turn: the user or runtime stopped it, or history can no
-                    // longer be recorded. Every other action error goes back to the model as the
-                    // tool result so it can correct itself.
-                    Err(error)
-                        if matches!(
-                            error.code.as_str(),
-                            "cancelled" | "turn_timeout" | "session_history"
-                        ) =>
-                    {
-                        self.finish_action("cancelled", json!({"error": error}))?;
+                    // These errors end the turn: the user or runtime stopped it. Every other
+                    // action error goes back to the model as the tool result so it can correct
+                    // itself.
+                    Err(error) if matches!(error.code.as_str(), "cancelled" | "turn_timeout") => {
+                        self.update_action("cancelled", Some(json!({"error": error})));
                         return Err(error);
                     }
                     Err(error) => json!({"error": error}),
@@ -1553,7 +1311,7 @@ impl TurnRunner {
                     None if failed => "failed",
                     None => "succeeded",
                 };
-                self.finish_action(state, result.clone())?;
+                self.update_action(state, Some(result.clone()));
                 self.push_transcript_item(InputItem::function_call_output(&call.id, &result))?;
                 if let Some(pos) = self.pending_call_ids.iter().position(|id| id == &call.id) {
                     self.pending_call_ids.remove(pos);
@@ -1604,14 +1362,6 @@ impl TurnRunner {
 
 impl TurnRunner {
     async fn action(&mut self, call: &ToolCall, action_id: &str) -> Result<Json, AgentError> {
-        self.diagnostic(Topic::Agent, "agent.action", || {
-            (
-                json!({
-                    "turn_id": self.record.turn_id, "name": call.name
-                }),
-                None,
-            )
-        })?;
         if let Some(capability_id) = self.tools.capability_id(&call.name) {
             let descriptor = self
                 .catalogue
@@ -1654,7 +1404,6 @@ impl TurnRunner {
                     .agents
                     .broker
                     .pending(&self.request.session_id)
-                    .map_err(publish_error)?
                     .iter()
                     .map(request_summary)
                     .collect();
@@ -1706,7 +1455,7 @@ impl TurnRunner {
     /// matching reason and this fails with the error that ended the turn.
     async fn await_request(&mut self, handle: RequestHandle) -> Result<Json, AgentError> {
         self.current_action().request_id = Some(handle.key.request_id.clone());
-        self.update_action(RequestStatus::Published.as_str(), None)?;
+        self.update_action(RequestStatus::Published.as_str(), None);
         if let Some(record) = self.settled(&handle, self.deadline).await {
             return Ok(request_result(&record));
         }
@@ -1728,10 +1477,7 @@ impl TurnRunner {
                 AgentError::new("turn_timeout", "deadline exceeded"),
             )
         };
-        self.agents
-            .broker
-            .cancel(&handle.key, reason)
-            .map_err(publish_error)?;
+        self.agents.broker.cancel(&handle.key, reason);
         // Cancellation is cooperative: give the host a bounded chance to confirm it. The turn
         // cancellation already fired, so this wait races only the grace deadline.
         let grace_deadline = self.agents.clock.now() + self.config.limits.cancellation_grace;
@@ -1789,13 +1535,11 @@ impl TurnRunner {
 
 impl TurnRunner {
     /// Performs one model call: streams into the current assistant message, accumulates usage,
-    /// retries transient retryable provider failures with exponential backoff, and emits request
-    /// and provider-status diagnostics for both outcomes.
+    /// and retries transient retryable provider failures with exponential backoff.
     async fn model(
         &mut self,
         instructions: String,
         input: Vec<InputItem>,
-        message_id: &str,
     ) -> Result<ModelResponse, AgentError> {
         let mut retry_attempt = 0usize;
         loop {
@@ -1820,19 +1564,7 @@ impl TurnRunner {
                 cancellation: self.cancellation.child(),
                 timeout,
             };
-            self.diagnostic(Topic::Model, "model.request_started", || (json!({
-                "provider": self.config.provider.id(), "model": request.model, "turn": self.record.turn_id,
-                "attempt": self.record.model_calls, "retry": retry_attempt,
-                "input_count": request.input.len(), "tool_count": request.tools.len()
-            }), Some(json!({"instructions": request.instructions, "input": request.input, "tools": request.tools, "generation": request.generation}))))?;
-            let started = self.agents.clock.now();
-            let result = self.receive(request, message_id, turn_limited).await;
-            let latency_ms = self
-                .agents
-                .clock
-                .now()
-                .saturating_duration_since(started)
-                .as_millis();
+            let result = self.receive(request, turn_limited).await;
             match &result {
                 Ok(response) => {
                     if let Some(usage) = &response.usage {
@@ -1847,23 +1579,6 @@ impl TurnRunner {
                             .output_tokens
                             .saturating_add(usage.output_tokens);
                     }
-                    self.diagnostic(Topic::Model, "model.request_finished", || {
-                        (
-                            json!({
-                                "turn": self.record.turn_id, "finish_reason": response.finish_reason,
-                                "usage": response.usage, "latency_ms": latency_ms
-                            }),
-                            Some(json!(response)),
-                        )
-                    })?;
-                    self.diagnostic(Topic::Model, "provider.status_changed", || {
-                        (
-                            json!({
-                                "provider": self.config.provider.id(), "status": "ready"
-                            }),
-                            None,
-                        )
-                    })?;
                     return result;
                 }
                 Err(error) => {
@@ -1876,33 +1591,6 @@ impl TurnRunner {
                     let nothing_streamed = self.record.messages.last().is_some_and(|message| {
                         message.text.is_empty() && message.reasoning.is_empty()
                     });
-                    self.diagnostic(Topic::Model, "model.request_failed", || (json!({
-                        "turn": self.record.turn_id, "error": error, "error_class": error.details.as_ref().and_then(|details| details.get("class")),
-                        "retryable": error.details.as_ref().and_then(|details| details.get("retryable"))
-                    }), None))?;
-                    // `details` is the serialized `ModelError`. Only failures that say something about
-                    // the provider's availability change its reported status.
-                    let status = error
-                        .details
-                        .as_ref()
-                        .and_then(|details| details.get("class"))
-                        .and_then(Json::as_str)
-                        .and_then(|class| match class {
-                            "Network" => Some("unreachable"),
-                            "Authentication" => Some("unauthorized"),
-                            "RateLimit" => Some("rate_limited"),
-                            _ => None,
-                        });
-                    if let Some(status) = status {
-                        self.diagnostic(Topic::Model, "provider.status_changed", || {
-                            (
-                                json!({
-                                    "provider": self.config.provider.id(), "status": status
-                                }),
-                                None,
-                            )
-                        })?;
-                    }
                     if retryable
                         && nothing_streamed
                         && retry_attempt < self.config.limits.max_provider_retries
@@ -1950,11 +1638,9 @@ impl TurnRunner {
     async fn receive(
         &mut self,
         request: ModelRequest,
-        message_id: &str,
         turn_limited: bool,
     ) -> Result<ModelResponse, AgentError> {
-        let started = self.agents.clock.now();
-        let raw_deadline = started + request.timeout;
+        let raw_deadline = self.agents.clock.now() + request.timeout;
         let request_deadline = match self.deadline {
             Some(deadline) => raw_deadline.min(deadline),
             None => raw_deadline,
@@ -1990,7 +1676,6 @@ impl TurnRunner {
         let mut stream = self.config.provider.stream(request).map_err(model_error)?;
         let mut cancelled = self.cancellation.cancelled();
         let mut deadline_sleep = Sleep::new(self.agents.clock.clone(), request_deadline);
-        let mut first = true;
         loop {
             let event = Self::next_event(
                 &mut *stream,
@@ -2002,24 +1687,6 @@ impl TurnRunner {
             .ok_or_else(|| {
                 AgentError::new("invalid_response", "stream ended without final response")
             })?;
-            if first {
-                first = false;
-                let first_latency = self
-                    .agents
-                    .clock
-                    .now()
-                    .saturating_duration_since(started)
-                    .as_millis();
-                self.diagnostic(Topic::Model, "model.first_token", || {
-                    (
-                        json!({
-                            "turn": self.record.turn_id,
-                            "latency_ms": first_latency
-                        }),
-                        None,
-                    )
-                })?;
-            }
             match event {
                 ModelEvent::Finished(response) => {
                     let mut ids = BTreeSet::new();
@@ -2035,8 +1702,8 @@ impl TurnRunner {
                     }
                     return Ok(response);
                 }
-                ModelEvent::TextDelta(text) => self.delta(message_id, text, false)?,
-                ModelEvent::ReasoningDelta(text) => self.delta(message_id, text, true)?,
+                ModelEvent::TextDelta(text) => self.delta(text, false),
+                ModelEvent::ReasoningDelta(text) => self.delta(text, true),
                 ModelEvent::ToolCallDelta { .. } => {}
             }
         }
@@ -2072,11 +1739,11 @@ impl TurnRunner {
         }
     }
 
-    /// Appends a streamed fragment to the current assistant message and emits it. Unlike
-    /// `publish`, it emits a delta event and does not prune the shared conversation.
-    fn delta(&mut self, message_id: &str, text: String, reasoning: bool) -> Result<(), AgentError> {
+    /// Appends a streamed fragment to the current assistant message and updates the live
+    /// conversation.
+    fn delta(&mut self, text: String, reasoning: bool) {
         if self.record.state != TurnState::Streaming {
-            self.state(TurnState::Streaming)?;
+            self.record.state = TurnState::Streaming;
         }
         let message = self
             .record
@@ -2088,41 +1755,7 @@ impl TurnRunner {
         } else {
             message.text.push_str(&text);
         }
-        let record = self.record.clone();
-        self.agents
-            .events
-            .update(
-                Topic::Conversation,
-                scope(&self.request.session_id),
-                |state| {
-                    if let Some(conversation) =
-                        state.conversations.get_mut(&self.request.session_id)
-                        && let Some(turn) = Arc::make_mut(conversation)
-                            .turns
-                            .iter_mut()
-                            .find(|turn| turn.turn_id == record.turn_id)
-                    {
-                        *turn = record;
-                    }
-                },
-                |_| {
-                    if reasoning {
-                        lifecycle(
-                            "assistant.reasoning_delta",
-                            json!({"message_id": message_id, "text": text}),
-                        )
-                    } else {
-                        (
-                            EventData::TextDelta {
-                                message: message_id.into(),
-                                text,
-                            },
-                            None,
-                        )
-                    }
-                },
-            )
-            .map_err(inspection)
+        self.sync_conversation();
     }
 }
 
@@ -2212,47 +1845,25 @@ fn request_summary(record: &RequestRecord) -> Json {
     })
 }
 
-/// Journal payload for `TurnCompleted`.
-fn completion_payload(turn: &TurnRecord) -> Json {
-    json!({
-        "status": turn.status,
-        "error": turn.error,
-        "model_calls": turn.model_calls,
-        "actions": turn.actions,
-        "repairs": turn.repairs,
-        "usage": turn.usage
-    })
-}
-
 fn parse_args<T: serde::de::DeserializeOwned>(value: &Json) -> Result<T, AgentError> {
     serde_json::from_value(value.clone())
         .map_err(|error| AgentError::new("invalid_arguments", error.to_string()))
 }
 
 /// Maps broker failures to error codes. The code decides what the turn does next: `cancelled`
-/// and `session_history` end it, while the others are returned to the model as action errors.
+/// ends it, while the others are returned to the model as action errors.
 fn publish_error(error: PublishError) -> AgentError {
     let code = match &error {
         PublishError::Invalid(_) => "invalid_arguments",
         PublishError::Closed | PublishError::Cancelled => "cancelled",
         PublishError::TimedOut => "host_timeout",
-        PublishError::Session(error) => return journal_error(error.clone()),
         _ => "host_unavailable",
     };
     AgentError::new(code, error.to_string())
 }
 
-/// A turn whose history cannot be recorded must stop rather than continue unrecorded.
-fn journal_error(error: SessionError) -> AgentError {
-    AgentError::new("session_history", error.to_string())
-}
-
-fn inspection(error: crate::event::EventError) -> AgentError {
-    AgentError::new("inspection", error.to_string())
-}
-
 /// Only a malformed response (`invalid_response`) is repairable. Every other failure is `model`
-/// and ends the turn; the error class stays in `details` so provider status can be derived.
+/// and ends the turn.
 fn model_error(error: ModelError) -> AgentError {
     AgentError {
         code: if error.class == ModelErrorClass::InvalidResponse {
@@ -2285,23 +1896,6 @@ where
         })
     })
     .await
-}
-
-fn scope(session: &str) -> EventScope {
-    EventScope {
-        session: Some(session.into()),
-        ..EventScope::default()
-    }
-}
-
-fn lifecycle(name: &str, summary: Json) -> (EventData, Option<Json>) {
-    (
-        EventData::Lifecycle {
-            name: name.into(),
-            summary,
-        },
-        None,
-    )
 }
 
 #[cfg(test)]

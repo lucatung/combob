@@ -1268,7 +1268,6 @@ fn live_ollama() {
 #[test]
 fn streams_first_chunk_before_second_chunk_is_sent() {
     use combob_agent::agent::{AgentLimits, SessionConfig, TurnRequest};
-    use combob_agent::event::{Delivery, Detail, EventData, Scope, SubscriptionSpec, Topic};
     use combob_agent::runtime::{Runtime, RuntimeConfig};
     use std::io::Write;
     use std::time::Instant;
@@ -1321,22 +1320,9 @@ fn streams_first_chunk_before_second_chunk_is_sent() {
         })
         .unwrap();
 
-    let (mut sub, _) = runtime
-        .inspector()
-        .subscribe(SubscriptionSpec {
-            topics: [Topic::Conversation].into_iter().collect(),
-            scope: Scope::Session(session_id.clone()),
-            detail: Detail::Full,
-            max_events: 64,
-            max_bytes: 64 * 1024,
-            progress_interval: None,
-            wake: None,
-        })
-        .unwrap();
-
     let handle = runtime
         .start_turn(TurnRequest {
-            session_id,
+            session_id: session_id.clone(),
             text: "hi".into(),
             cancellation: Cancellation::new(),
         })
@@ -1345,13 +1331,17 @@ fn streams_first_chunk_before_second_chunk_is_sent() {
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut got_hello = false;
     while Instant::now() < deadline {
-        if let Some(Delivery::Event(ev)) = sub.recv_timeout(Duration::from_millis(100)).unwrap()
-            && let EventData::TextDelta { text, .. } = ev.data
-            && text == "hello"
+        if let Some(conversation) = runtime.conversation(&session_id)
+            && conversation
+                .turns
+                .back()
+                .and_then(|turn| turn.messages.last())
+                .is_some_and(|message| message.text == "hello")
         {
             got_hello = true;
             break;
         }
+        std::thread::sleep(Duration::from_millis(5));
     }
     assert!(
         got_hello,

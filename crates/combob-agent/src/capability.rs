@@ -255,7 +255,7 @@ pub struct CatalogueSnapshot {
     pub catalogue: Arc<Catalogue>,
 }
 
-/// The catalogue shared by the runtime, agent, and inspector. Readers take a cheap snapshot and
+/// The catalogue shared by the runtime and agent. Readers take a cheap snapshot and
 /// keep it, so a replacement never changes a turn that already started. Poisoning is ignored
 /// because the guarded value is only ever swapped whole.
 #[derive(Clone, Default)]

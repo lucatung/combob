@@ -6,9 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use combob_agent::agent::{SessionConfig, ToolCatalogue, TurnHandle, TurnOutcome, TurnStatus};
-use combob_agent::broker::{CancelReason, HostError, HostReport, RequestKey, RequestStatus};
+use combob_agent::broker::{HostError, HostReport, ReportError, RequestKey, RequestStatus};
 use combob_agent::cancellation::Cancellation;
-use combob_agent::event::{Delivery, Detail, EventData, RetentionSpec, Scope, Topic};
 use combob_agent::model::{
     InputItem, ModelError, ModelErrorClass, ModelEvent, ModelProvider, ModelRequest, ModelResponse,
     ModelStream, ProviderStatus, Script, ScriptedProvider, ToolCall, Usage,
@@ -19,7 +18,7 @@ use serde_json::{Value as Json, json};
 
 use common::{
     HOST_INSTRUCTIONS, SESSION_INSTRUCTIONS, WAIT_LIMIT, action, app, catalogue, config, echo,
-    echo_descriptor, outcome_within, recv_within, reply, spec, turn, wait_until,
+    echo_descriptor, outcome_within, recv_within, reply, turn, wait_until,
 };
 
 fn create_session(runtime: &Runtime, config: SessionConfig) -> String {
@@ -47,15 +46,6 @@ fn last_tool_result(request: &ModelRequest) -> Json {
 
 fn tool_names(request: &ModelRequest) -> Vec<String> {
     request.tools.iter().map(|tool| tool.name.clone()).collect()
-}
-
-fn request_status(runtime: &Runtime, session_id: &str, request_id: &str) -> RequestStatus {
-    runtime
-        .inspector()
-        .request(&RequestKey::new(session_id, request_id))
-        .unwrap()
-        .value
-        .status
 }
 
 /// Streams the given events, holding back the last one until released, so that a test can
@@ -128,41 +118,25 @@ fn streaming_reply_updates_partial_transcript_and_authoritative_final() {
         release: release.clone(),
     });
     let session_id = create_session(&runtime, config(provider));
-    let (mut subscription, snapshot) = runtime
-        .inspector()
-        .subscribe(spec(
-            Scope::Session(session_id.clone()),
-            &[Topic::Conversation, Topic::Model],
-        ))
-        .unwrap();
-    assert!(snapshot.value.conversations[0].turns.is_empty());
+    assert!(runtime.conversation(&session_id).unwrap().turns.is_empty());
     let handle = runtime.start_turn(turn(&session_id, "hello")).unwrap();
     assert!(!handle.is_finished());
     assert!(handle.try_outcome().is_none());
-    loop {
-        let delivery = subscription
-            .recv_timeout(WAIT_LIMIT)
-            .unwrap()
-            .expect("expected text delta");
-        if let Delivery::Event(event) = delivery
-            && matches!(event.data, EventData::TextDelta { .. })
-        {
-            break;
-        }
-    }
-    let partial = runtime
-        .inspector()
-        .conversation(&session_id)
-        .unwrap()
-        .value
-        .turns[0]
+    wait_until(|| {
+        runtime
+            .conversation(&session_id)
+            .and_then(|conversation| conversation.turns.front().cloned())
+            .and_then(|turn| turn.messages.last().cloned())
+            .is_some_and(|message| message.text == "hello")
+    });
+    let partial = runtime.conversation(&session_id).unwrap().turns[0]
         .messages
         .last()
         .unwrap()
         .clone();
     assert!(!partial.completed);
     assert_eq!(partial.reasoning, "checking");
-    assert!(partial.text.starts_with("hel") && "hello".starts_with(&partial.text));
+    assert_eq!(partial.text, "hello");
 
     release.cancel();
     let outcome = outcome_within(&handle).unwrap();
@@ -171,7 +145,7 @@ fn streaming_reply_updates_partial_transcript_and_authoritative_final() {
     assert_eq!(outcome.status, TurnStatus::Succeeded);
     assert_eq!(outcome.text, "hello!");
     assert_eq!(outcome.usage.input_tokens, 10);
-    let conversation = runtime.inspector().conversation(&session_id).unwrap().value;
+    let conversation = runtime.conversation(&session_id).unwrap();
     let message = conversation.turns[0].messages.last().unwrap();
     assert!(message.completed);
     assert_eq!(message.text, "hello!");
@@ -243,29 +217,12 @@ fn tool_calls_publish_requests_and_return_host_outcomes() {
         published.causation_id.as_deref(),
         Some(format!("{}_action_1", outcome.turn_id).as_str())
     );
-    let records = runtime
-        .inspector()
-        .requests(Some(&session_id))
-        .unwrap()
-        .value;
-    assert_eq!(records.len(), 2);
-    assert!(
-        records
-            .iter()
-            .all(|record| record.status == RequestStatus::Completed)
-    );
     let requests = provider.requests().unwrap();
     let result = last_tool_result(&requests[1]);
     assert_eq!(result["output"]["text"], "first");
     assert_eq!(result["host_operation_id"], "op_request_1");
-    let card = &runtime
-        .inspector()
-        .conversation(&session_id)
-        .unwrap()
-        .value
-        .turns[0]
-        .messages[1]
-        .actions[0];
+    let conversation = runtime.conversation(&session_id).unwrap();
+    let card = &conversation.turns[0].messages[1].actions[0];
     assert_eq!(card.request_id.as_deref(), result["request_id"].as_str());
     assert_eq!(card.state, "completed");
 }
@@ -284,7 +241,7 @@ fn with_reasoning_item(mut script: Script, id: &str) -> Script {
 }
 
 #[test]
-fn reasoning_items_are_preserved_in_transcript_without_entering_journal() {
+fn reasoning_items_are_preserved_in_transcript() {
     let (runtime, _) = app();
     let provider = Arc::new(ScriptedProvider::new([
         with_reasoning_item(echo(json!({"text": "first"})), "rs_1"),
@@ -309,17 +266,6 @@ fn reasoning_items_are_preserved_in_transcript_without_entering_journal() {
     assert!(reasoning_ids(&requests[0]).is_empty());
     assert_eq!(reasoning_ids(&requests[1]), ["rs_1"]);
     assert_eq!(reasoning_ids(&requests[2]), ["rs_1", "rs_2"]);
-
-    let history = serde_json::to_string(
-        &runtime
-            .inspector()
-            .session_history(&session_id, 1)
-            .unwrap()
-            .events,
-    )
-    .unwrap();
-    assert!(!history.contains("rs_1"));
-    assert!(!history.contains("rs_2"));
 }
 
 #[test]
@@ -337,13 +283,13 @@ fn invalid_proposals_are_repaired_without_reaching_the_host() {
     assert_eq!(host.count(), 0);
     let result = last_tool_result(&provider.requests().unwrap()[1]);
     assert_eq!(result["error"]["code"], "invalid_arguments");
+    let conversation = runtime.conversation(&session_id).unwrap();
     assert!(
-        runtime
-            .inspector()
-            .requests(Some(&session_id))
-            .unwrap()
-            .value
-            .is_empty()
+        conversation.turns[0]
+            .messages
+            .iter()
+            .flat_map(|message| &message.actions)
+            .all(|action| action.request_id.is_none())
     );
 }
 
@@ -362,10 +308,13 @@ fn host_rejections_reach_the_model_as_repairable_outcomes() {
     let result = last_tool_result(&provider.requests().unwrap()[1]);
     assert_eq!(result["status"], "rejected");
     assert_eq!(result["error"]["code"], "not_applicable");
-    assert_eq!(
-        request_status(&runtime, &session_id, "request_1"),
-        RequestStatus::Rejected
-    );
+    assert!(matches!(
+        runtime.report(
+            &RequestKey::new(&session_id, "request_1"),
+            HostReport::Running
+        ),
+        Err(ReportError::AlreadyFinal(RequestStatus::Rejected))
+    ));
 }
 
 #[test]
@@ -418,29 +367,11 @@ fn invalid_provider_responses_are_repaired_and_text_is_streamed() {
         },
     ]));
     let session_id = create_session(&runtime, config(provider.clone()));
-    runtime
-        .inspector()
-        .configure_retention(RetentionSpec {
-            topic: Topic::Conversation,
-            detail: Detail::Full,
-            max_events: 100,
-            max_bytes: 1024 * 1024,
-        })
-        .unwrap();
     let outcome = run_turn(&runtime, &session_id, "reply");
     assert_eq!(outcome.repairs, 1);
     assert_eq!(outcome.text, "done");
-    assert!(
-        runtime
-            .inspector()
-            .history(Topic::Conversation)
-            .unwrap()
-            .events
-            .iter()
-            .any(
-                |event| matches!(&event.data, EventData::TextDelta { text, .. } if text == "done")
-            )
-    );
+    let conversation = runtime.conversation(&session_id).unwrap();
+    assert_eq!(conversation.turns[0].messages.last().unwrap().text, "done");
     let requests = provider.requests().unwrap();
     assert!(matches!(
         requests[1].input.last().unwrap(),
@@ -581,15 +512,7 @@ fn cancelling_a_turn_cancels_the_model_call() {
 fn dropping_the_turn_handle_cancels_the_turn_and_frees_the_session() {
     let (runtime, provider, session_id, handle) = turn_waiting_for_the_model();
     drop(handle);
-    let status = || {
-        runtime
-            .inspector()
-            .conversation(&session_id)
-            .unwrap()
-            .value
-            .turns[0]
-            .status
-    };
+    let status = || runtime.conversation(&session_id).unwrap().turns[0].status;
     wait_until(|| status() != TurnStatus::Running);
     assert_eq!(status(), TurnStatus::Cancelled);
     assert!(model_call_was_cancelled(&provider));
@@ -626,7 +549,7 @@ fn dropping_the_runtime_cancels_running_turns() {
 
 #[test]
 fn dropping_the_runtime_does_not_wait_for_a_silent_host() {
-    let (runtime, _) = app();
+    let (runtime, host) = app();
     let provider = Arc::new(ScriptedProvider::new([echo(
         json!({"text": "x", "silent": true}),
     )]));
@@ -634,12 +557,7 @@ fn dropping_the_runtime_does_not_wait_for_a_silent_host() {
     configuration.limits.cancellation_grace = common::WAIT_LIMIT;
     let session_id = create_session(&runtime, configuration);
     let _handle = runtime.start_turn(turn(&session_id, "wait")).unwrap();
-    wait_until(|| {
-        runtime
-            .inspector()
-            .request(&RequestKey::new(&session_id, "request_1"))
-            .is_ok()
-    });
+    wait_until(|| host.count() == 1);
     let started = std::time::Instant::now();
     drop(runtime);
     assert!(started.elapsed() < common::WAIT_LIMIT / 2);
@@ -656,29 +574,21 @@ fn turn_cancellation_waits_for_the_host_to_confirm() {
     configuration.limits.cancellation_grace = common::WAIT_LIMIT;
     let session_id = create_session(&runtime, configuration);
     let handle = runtime.start_turn(turn(&session_id, "wait")).unwrap();
-    wait_until(|| {
-        runtime
-            .inspector()
-            .request(&RequestKey::new(&session_id, "request_1"))
-            .is_ok_and(|record| record.value.status == RequestStatus::Accepted)
-    });
+    wait_until(|| host.count() == 1);
     handle.cancel();
     let outcome = outcome_within(&handle).unwrap();
     assert_eq!(outcome.status, TurnStatus::Cancelled);
-    assert_eq!(
-        request_status(&runtime, &session_id, "request_1"),
-        RequestStatus::Cancelled
-    );
+    assert!(matches!(
+        runtime.report(
+            &RequestKey::new(&session_id, "request_1"),
+            HostReport::Running
+        ),
+        Err(ReportError::AlreadyFinal(RequestStatus::Cancelled))
+    ));
     wait_until(|| !host.cancellations.lock().unwrap().is_empty());
     assert_eq!(host.cancellations.lock().unwrap().as_slice(), ["request_1"]);
-    let card = &runtime
-        .inspector()
-        .conversation(&session_id)
-        .unwrap()
-        .value
-        .turns[0]
-        .messages[1]
-        .actions[0];
+    let conversation = runtime.conversation(&session_id).unwrap();
+    let card = &conversation.turns[0].messages[1].actions[0];
     assert_eq!(card.state, "cancelled");
 }
 
@@ -714,10 +624,6 @@ fn outstanding_requests_are_listed_in_context_and_by_action() {
     assert_eq!(
         outcome_within(&first).unwrap().status,
         TurnStatus::Cancelled
-    );
-    assert_eq!(
-        request_status(&runtime, &session_id, "request_1"),
-        RequestStatus::CancelRequested
     );
     let outcome = run_turn(&runtime, &session_id, "status?");
     assert_eq!(outcome.text, "still pending");
@@ -799,7 +705,7 @@ fn replaced_catalogues_apply_to_the_next_turn() {
     let requests = provider.requests().unwrap();
     assert!(!tool_names(&requests[0]).contains(&"test__other".to_owned()));
     assert!(tool_names(&requests[1]).contains(&"test__other".to_owned()));
-    assert_eq!(runtime.inspector().capabilities().len(), 2);
+    assert_eq!(runtime.capabilities().catalogue.descriptors().count(), 2);
 }
 
 #[test]
@@ -921,24 +827,10 @@ fn provider_failures_are_classified_and_retried_up_to_limit() {
     let mut configuration = config(provider.clone());
     configuration.limits.max_provider_retries = 1;
     let session_id = create_session(&runtime, configuration);
-    runtime
-        .inspector()
-        .configure_retention(RetentionSpec {
-            topic: Topic::Model,
-            detail: Detail::Full,
-            max_events: 20,
-            max_bytes: 1024 * 1024,
-        })
-        .unwrap();
     let outcome = run_turn(&runtime, &session_id, "retry");
     assert_eq!(outcome.status, TurnStatus::Succeeded);
     assert_eq!(outcome.text, "recovered after retry");
     assert_eq!(provider.requests().unwrap().len(), 2);
-    let events = runtime.inspector().history(Topic::Model).unwrap().events;
-    assert!(events.iter().any(
-        |event| matches!(&event.data, EventData::Lifecycle { name, summary }
-        if name == "provider.status_changed" && summary["status"] == "rate_limited")
-    ));
 
     // With retries disabled, the first retryable error fails immediately.
     let provider_no_retry = Arc::new(ScriptedProvider::new([
@@ -1004,67 +896,9 @@ fn total_deadline_times_out_the_request_and_preserves_parent_token() {
     let outcome = outcome_within(&handle).unwrap();
     assert_eq!(outcome.status, TurnStatus::TimedOut);
     assert!(!parent.is_cancelled());
-    let record = runtime
-        .inspector()
-        .request(&RequestKey::new(&session_id, "request_1"))
-        .unwrap()
-        .value;
-    assert_eq!(record.status, RequestStatus::TimedOut);
-    assert_eq!(record.cancel_reason, Some(CancelReason::DeadlineExceeded));
     wait_until(|| !host.cancellations.lock().unwrap().is_empty());
     assert_eq!(host.cancellations.lock().unwrap().as_slice(), ["request_1"]);
     assert!(host.request(0).cancellation.is_cancelled());
-}
-
-#[test]
-fn completion_wake_can_start_next_turn_without_busy_race_or_deadlock() {
-    let (runtime, _) = app();
-    let session_id = create_session(
-        &runtime,
-        config(Arc::new(ScriptedProvider::new([
-            reply("first"),
-            reply("second"),
-        ]))),
-    );
-    let next = Arc::new(Mutex::new(None));
-    let once = Arc::new(AtomicUsize::new(0));
-    let weak = Arc::downgrade(&runtime);
-    let mut specification = spec(Scope::Session(session_id.clone()), &[Topic::Conversation]);
-    let pending = next.clone();
-    let queue = Arc::new(Mutex::new(
-        None::<combob_agent::event::Subscription<combob_agent::runtime::RuntimeState>>,
-    ));
-    let wake_queue = queue.clone();
-    let wake_session = session_id.clone();
-    specification.wake = Some(Arc::new(move || {
-        if let Some(subscription) = wake_queue.lock().unwrap().as_mut() {
-            while subscription.try_recv().unwrap().is_some() {}
-        }
-        if let Some(runtime) = weak.upgrade() {
-            let finished = runtime
-                .inspector()
-                .conversation(&wake_session)
-                .unwrap()
-                .value
-                .turns
-                .back()
-                .is_some_and(|turn| turn.status == TurnStatus::Succeeded);
-            if finished
-                && once
-                    .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
-                    .is_ok()
-            {
-                *pending.lock().unwrap() = Some(runtime.start_turn(turn(&wake_session, "next")));
-            }
-        }
-    }));
-    let (subscription, _) = runtime.inspector().subscribe(specification).unwrap();
-    *queue.lock().unwrap() = Some(subscription);
-    let first = runtime.start_turn(turn(&session_id, "start")).unwrap();
-    assert_eq!(outcome_within(&first).unwrap().text, "first");
-    let second = next.lock().unwrap().take().unwrap().unwrap();
-    assert_eq!(outcome_within(&second).unwrap().text, "second");
-    queue.lock().unwrap().take();
 }
 
 /// A provider written by the host: it answers by echoing the latest user message.
@@ -1146,43 +980,6 @@ fn provider_panics_complete_turn_and_do_not_leave_session_busy() {
         assert_eq!(outcome.status, TurnStatus::Failed);
         assert_eq!(outcome.error.as_ref().unwrap().code, "internal");
     }
-}
-
-#[test]
-fn lagged_chat_resynchronizes_to_authoritative_transcript() {
-    let (runtime, _) = app();
-    let session_id = create_session(
-        &runtime,
-        config(Arc::new(ScriptedProvider::new([reply("answer")]))),
-    );
-    let mut specification = spec(Scope::Session(session_id.clone()), &[Topic::Conversation]);
-    specification.max_events = 1;
-    let (mut subscription, _) = runtime.inspector().subscribe(specification).unwrap();
-    run_turn(&runtime, &session_id, "question");
-    let mut lagged = false;
-    for _ in 0..2 {
-        if matches!(
-            subscription.try_recv().unwrap(),
-            Some(Delivery::Lagged { .. })
-        ) {
-            lagged = true;
-            break;
-        }
-    }
-    assert!(lagged);
-    let snapshot = subscription.resync().unwrap();
-    assert_eq!(
-        snapshot.value.conversations[0].turns[0]
-            .messages
-            .last()
-            .unwrap()
-            .text,
-        "answer"
-    );
-    assert_eq!(
-        snapshot.value.conversations[0].turns[0].status,
-        TurnStatus::Succeeded
-    );
 }
 
 #[test]
