@@ -8,8 +8,7 @@
 //!
 //! These helpers only read samples, so they cost nothing for a host that never displays an image.
 
-use crate::dispatch_mat;
-use crate::mat::{Mat, Sample, SampleType};
+use crate::mat::{Mat, SampleType};
 
 /// How sample values map to display levels. See the [module documentation](self).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -66,21 +65,23 @@ pub fn to_rgba(image: &Mat, range: DisplayRange) -> Rgba {
     let channels = image.channels() as usize;
     let pixels = image.width() as usize * image.height() as usize;
     let mut out = vec![255u8; pixels * 4];
-    let level = |value: f64| u8::from_f64((value - low) * scale);
-    dispatch_mat!(image, buf => {
-        let source = buf.as_slice().chunks_exact(channels);
-        for (pixel, out) in source.zip(out.as_chunks_mut::<4>().0) {
-            let first = level(pixel[0].to_f64());
-            let (g, b) = if channels >= 3 {
-                (level(pixel[1].to_f64()), level(pixel[2].to_f64()))
-            } else {
-                (first, first)
-            };
-            out[0] = first;
-            out[1] = g;
-            out[2] = b;
-        }
-    });
+    let level = |value: f64| ((value - low) * scale).round().clamp(0.0, 255.0) as u8;
+    let source = image.to_buf::<f64>();
+    for (pixel, out) in source
+        .as_slice()
+        .chunks_exact(channels)
+        .zip(out.as_chunks_mut::<4>().0)
+    {
+        let first = level(pixel[0]);
+        let (g, b) = if channels >= 3 {
+            (level(pixel[1]), level(pixel[2]))
+        } else {
+            (first, first)
+        };
+        out[0] = first;
+        out[1] = g;
+        out[2] = b;
+    }
     Rgba {
         width: image.width(),
         height: image.height(),
@@ -103,8 +104,11 @@ pub fn thumbnail(image: &Mat, max_side: u32) -> Rgba {
     } else {
         0.0
     };
-    let level =
-        |x: u32, y: u32, channel: u32| u8::from_f64((image.get(x, y, channel) - low) * factor);
+    let level = |x: u32, y: u32, channel: u32| {
+        ((image.get(x, y, channel) - low) * factor)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
     let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
     for ty in 0..height {
         let y = (u64::from(ty) * u64::from(image.height()) / u64::from(height)) as u32;
@@ -134,17 +138,15 @@ pub fn statistics(image: &Mat) -> Vec<ChannelStats> {
     let mut squares = vec![0.0; channels];
     let mut minima = vec![f64::INFINITY; channels];
     let mut maxima = vec![f64::NEG_INFINITY; channels];
-    dispatch_mat!(image, buf => {
-        for pixel in buf.as_slice().chunks_exact(channels) {
-            for (channel, value) in pixel.iter().enumerate() {
-                let value = value.to_f64();
-                sums[channel] += value;
-                squares[channel] += value * value;
-                minima[channel] = minima[channel].min(value);
-                maxima[channel] = maxima[channel].max(value);
-            }
+    let source = image.to_buf::<f64>();
+    for pixel in source.as_slice().chunks_exact(channels) {
+        for (channel, &value) in pixel.iter().enumerate() {
+            sums[channel] += value;
+            squares[channel] += value * value;
+            minima[channel] = minima[channel].min(value);
+            maxima[channel] = maxima[channel].max(value);
         }
-    });
+    }
     (0..channels)
         .map(|channel| {
             let mean = sums[channel] / count;
@@ -168,21 +170,28 @@ pub fn histogram(image: &Mat, channel: u32, bins: usize) -> Histogram {
     let channels = image.channels() as usize;
     let channel = channel as usize;
     let mut counts = vec![0u32; bins];
-    dispatch_mat!(image, buf => {
-        let samples = || buf.as_slice()[channel..].iter().step_by(channels).map(|v| v.to_f64());
-        let low = samples().fold(f64::INFINITY, f64::min);
-        let high = samples().fold(f64::NEG_INFINITY, f64::max);
-        let width = (high - low) / bins as f64;
-        for value in samples() {
-            let bin = if width > 0.0 {
-                (((value - low) / width) as usize).min(bins - 1)
-            } else {
-                0
-            };
-            counts[bin] += 1;
-        }
-        Histogram { counts, range: (low, high) }
-    })
+    let source = image.to_buf::<f64>();
+    let samples = || {
+        source.as_slice()[channel..]
+            .iter()
+            .step_by(channels)
+            .copied()
+    };
+    let low = samples().fold(f64::INFINITY, f64::min);
+    let high = samples().fold(f64::NEG_INFINITY, f64::max);
+    let width = (high - low) / bins as f64;
+    for value in samples() {
+        let bin = if width > 0.0 {
+            (((value - low) / width) as usize).min(bins - 1)
+        } else {
+            0
+        };
+        counts[bin] += 1;
+    }
+    Histogram {
+        counts,
+        range: (low, high),
+    }
 }
 
 fn full_display_range(image: &Mat) -> (f64, f64) {

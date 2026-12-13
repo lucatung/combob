@@ -7,7 +7,7 @@ use std::error::Error;
 use std::fmt;
 
 use crate::dispatch_mat;
-use crate::mat::{Mat, Sample, SampleType};
+use crate::mat::{Mat, SampleType};
 
 /// Method for converting RGB to grayscale.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -68,17 +68,18 @@ pub fn grayscale(image: &Mat, standard: GrayscaleStandard) -> Result<Mat, ColorE
         GrayscaleStandard::Bt601 => (0.299, 0.587, 0.114),
         GrayscaleStandard::Average => (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0),
     };
-    dispatch_mat!(image, buf: T => {
-        let gray = buf
-            .as_slice()
-            .chunks_exact(buf.channels() as usize)
-            .map(|pixel| {
-                let [r, g, b] = [pixel[0], pixel[1], pixel[2]].map(T::to_f64);
-                T::from_f64(wr * r + wg * g + wb * b)
-            })
-            .collect();
-        Ok(Mat::new(buf.width(), buf.height(), 1, gray).expect("dimensions match source image"))
-    })
+    let source = image.to_buf::<f64>();
+    let gray = source
+        .as_slice()
+        .chunks_exact(image.channels() as usize)
+        .map(|pixel| {
+            let [r, g, b] = [pixel[0], pixel[1], pixel[2]];
+            wr * r + wg * g + wb * b
+        })
+        .collect();
+    Ok(Mat::new(image.width(), image.height(), 1, gray)
+        .expect("dimensions match source image")
+        .convert(image.sample_type()))
 }
 
 /// Converts a 3- or 4-channel RGB image to a 3-channel `f32` HSV image.

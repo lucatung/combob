@@ -6,8 +6,7 @@
 use std::error::Error;
 use std::fmt;
 
-use crate::dispatch_mat;
-use crate::mat::{Mat, MatBuf, Sample, SampleType};
+use crate::mat::{Mat, SampleType};
 
 /// A per-sample binary operation between two images.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -105,9 +104,7 @@ pub fn normalize(
         return Err(NormalizeError::InvalidParameter("beta must be finite"));
     }
 
-    let samples: Vec<f64> = dispatch_mat!(image, buf => {
-        buf.as_slice().iter().map(|value| value.to_f64()).collect()
-    });
+    let samples = image.to_buf::<f64>().as_slice().to_vec();
     if samples.iter().any(|value| !value.is_finite()) {
         return Err(NormalizeError::NonFiniteSample);
     }
@@ -176,30 +173,11 @@ pub fn normalize(
         }
     }
 
-    let convert = |samples: Vec<f64>| {
-        macro_rules! output {
-            ($type:ty) => {
-                Mat::new(
-                    image.width(),
-                    image.height(),
-                    image.channels(),
-                    samples.into_iter().map(<$type>::from_f64).collect(),
-                )
-                .expect("normalization preserves the image dimensions")
-            };
-        }
-        match output_type {
-            SampleType::U8 => output!(u8),
-            SampleType::U16 => output!(u16),
-            SampleType::U32 => output!(u32),
-            SampleType::I8 => output!(i8),
-            SampleType::I16 => output!(i16),
-            SampleType::I32 => output!(i32),
-            SampleType::F32 => output!(f32),
-            SampleType::F64 => output!(f64),
-        }
-    };
-    Ok(convert(normalized))
+    Ok(
+        Mat::new(image.width(), image.height(), image.channels(), normalized)
+            .expect("normalization preserves the image dimensions")
+            .convert(output_type),
+    )
 }
 
 /// Applies a per-sample binary operation `op` to `a` and `b`.
@@ -242,21 +220,18 @@ pub fn blend(a: &Mat, b: &Mat, alpha: f64) -> Result<Mat, ArithError> {
 
 /// Applies `op` to each pair of samples in f64 and stores the result in `a`'s sample type.
 fn combine(a: &Mat, b: &Mat, op: impl Fn(f64, f64) -> f64) -> Mat {
-    dispatch_mat!(a, a: T => match b.as_slice::<T>() {
-        Some(b) => zip_samples(a, b, op),
-        None => zip_samples(a, b.to_buf::<f64>().as_slice(), op),
-    })
-}
-
-fn zip_samples<T: Sample, U: Sample>(a: &MatBuf<T>, b: &[U], op: impl Fn(f64, f64) -> f64) -> Mat {
+    let output_type = a.sample_type();
+    let a = a.to_buf::<f64>();
+    let b = b.to_buf::<f64>();
     let samples = a
         .as_slice()
         .iter()
-        .zip(b)
-        .map(|(x, y)| T::from_f64(op(x.to_f64(), y.to_f64())))
+        .zip(b.as_slice())
+        .map(|(&x, &y)| op(x, y))
         .collect();
     Mat::new(a.width(), a.height(), a.channels(), samples)
         .expect("the output keeps the extents of a")
+        .convert(output_type)
 }
 
 fn check_shape(a: &Mat, b: &Mat) -> Result<(), ArithError> {

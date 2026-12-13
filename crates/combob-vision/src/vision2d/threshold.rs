@@ -9,7 +9,7 @@ use std::fmt;
 
 use crate::color::{GrayscaleStandard, grayscale};
 use crate::dispatch_mat;
-use crate::mat::{Mat, Sample, SampleType};
+use crate::mat::{Mat, SampleType};
 
 /// Why a threshold or masking operation could not run.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -210,9 +210,17 @@ pub fn invert(image: &Mat) -> Mat {
     let Some((low, high)) = range else {
         return image.clone();
     };
-    dispatch_mat!(image, buf: T => {
-        buf.map(|value| T::from_f64(low + high - value.to_f64())).into()
-    })
+    let planes = image
+        .channel_planes()
+        .into_iter()
+        .map(|mut plane| {
+            for value in &mut plane {
+                *value = low + high - *value;
+            }
+            plane
+        })
+        .collect();
+    image.with_channel_planes(planes)
 }
 
 /// Keeps pixels of `image` where the first channel of `mask` is non-zero, and sets all other

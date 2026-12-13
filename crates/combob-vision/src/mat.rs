@@ -30,8 +30,8 @@
 //! Converting a value to an integer sample type rounds to the nearest integer, with ties away from
 //! zero, saturates at the type's bounds, and turns `NaN` into zero. Converting to `f32` or `f64`
 //! keeps the value, including infinities and `NaN`, and an `f64` beyond the range of `f32` becomes
-//! infinite. Every conversion in this module follows these rules, from [`Sample::from_f64`] to
-//! [`Mat::convert`].
+//! infinite. Every f64-based conversion provided by this module follows these rules, including
+//! [`Mat::convert`] and [`Mat::set`].
 
 use std::any::Any;
 use std::borrow::Cow;
@@ -40,6 +40,7 @@ use std::fmt;
 use std::ops::Range;
 
 use crate::dispatch_mat;
+use sealed::Sealed as _;
 
 /// The numeric type of an image's samples.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -117,12 +118,6 @@ pub trait Sample:
     Copy + Default + PartialEq + PartialOrd + fmt::Debug + Send + Sync + 'static + sealed::Sealed
 {
     const TYPE: SampleType;
-
-    /// Converts the sample to `f64`, which is exact for every sample type.
-    fn to_f64(self) -> f64;
-
-    /// Converts `value` following the [module rules](self#sample-conversion).
-    fn from_f64(value: f64) -> Self;
 }
 
 /// An owned image whose samples have the type `T`, packed as described in the
@@ -710,10 +705,10 @@ impl<T: Sample> From<MatBuf<T>> for Mat {
 /// use combob_vision::mat::{Mat, Sample};
 ///
 /// let image = Mat::new(2, 1, 1, vec![10u8, 200]).unwrap();
-/// let inverted: Mat = dispatch_mat!(&image, buf: T => {
-///     buf.map(|value| T::from_f64(255.0 - value.to_f64())).into()
+/// let values: Vec<f64> = dispatch_mat!(&image, buf => {
+///     buf.as_slice().iter().copied().map(Into::into).collect()
 /// });
-/// assert_eq!(inverted.as_slice::<u8>(), Some(&[245, 55][..]));
+/// assert_eq!(values, [10.0, 200.0]);
 /// ```
 #[macro_export]
 macro_rules! dispatch_mat {
@@ -970,6 +965,8 @@ mod sealed {
 
     /// Links each sample type to its [`Mat`] variant, out of reach of other crates.
     pub trait Sealed: Sized {
+        fn to_f64(self) -> f64;
+        fn from_f64(value: f64) -> Self;
         fn into_mat(buf: MatBuf<Self>) -> Mat;
         fn buf_of(image: &Mat) -> Option<&MatBuf<Self>>;
         fn buf_of_mut(image: &mut Mat) -> Option<&mut MatBuf<Self>>;
@@ -999,7 +996,9 @@ macro_rules! impl_sample {
     ($($type:ident => $variant:ident, $from_f64:expr;)*) => {$(
         impl Sample for $type {
             const TYPE: SampleType = SampleType::$variant;
+        }
 
+        impl sealed::Sealed for $type {
             #[inline]
             fn to_f64(self) -> f64 {
                 self as f64
@@ -1009,9 +1008,7 @@ macro_rules! impl_sample {
             fn from_f64(value: f64) -> Self {
                 $from_f64(value)
             }
-        }
 
-        impl sealed::Sealed for $type {
             fn into_mat(buf: MatBuf<Self>) -> Mat {
                 Mat::$variant(buf)
             }
