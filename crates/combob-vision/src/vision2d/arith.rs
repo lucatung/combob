@@ -1,13 +1,13 @@
-//! Per-sample arithmetic, bitwise logic, blending, and normalization over [`Image`]s.
+//! Per-sample arithmetic, bitwise logic, blending, and normalization over [`Mat`]s.
 //!
 //! Binary operations require matching shapes and keep the first image's
-//! [`SampleType`](crate::image::SampleType). Normalization can select an output sample type.
+//! [`SampleType`](crate::mat::SampleType). Normalization can select an output sample type.
 
 use std::error::Error;
 use std::fmt;
 
-use crate::dispatch_image;
-use crate::image::{Image, ImageBuf, Sample, SampleType};
+use crate::dispatch_mat;
+use crate::mat::{Mat, MatBuf, Sample, SampleType};
 
 /// A per-sample binary operation between two images.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -85,19 +85,19 @@ impl Error for NormalizeError {}
 /// Other modes scale the corresponding norm to `alpha`; `beta` is ignored for those modes.
 /// A constant image remains unchanged for [`NormType::MinMax`] and becomes zero for the other
 /// modes. The result is converted to `output_type` using the
-/// [sample conversion rules](crate::image#sample-conversion).
+/// [sample conversion rules](crate::mat#sample-conversion).
 ///
 /// # Errors
 ///
 /// Fails with [`NormalizeError::InvalidParameter`] when a value used by `norm_type` is not
 /// finite, or with [`NormalizeError::NonFiniteSample`] when the image contains NaN or infinity.
 pub fn normalize(
-    image: &Image,
+    image: &Mat,
     alpha: f64,
     beta: f64,
     norm_type: NormType,
     output_type: SampleType,
-) -> Result<Image, NormalizeError> {
+) -> Result<Mat, NormalizeError> {
     if !alpha.is_finite() {
         return Err(NormalizeError::InvalidParameter("alpha must be finite"));
     }
@@ -105,7 +105,7 @@ pub fn normalize(
         return Err(NormalizeError::InvalidParameter("beta must be finite"));
     }
 
-    let samples: Vec<f64> = dispatch_image!(image, buf => {
+    let samples: Vec<f64> = dispatch_mat!(image, buf => {
         buf.as_slice().iter().map(|value| value.to_f64()).collect()
     });
     if samples.iter().any(|value| !value.is_finite()) {
@@ -179,7 +179,7 @@ pub fn normalize(
     let convert = |samples: Vec<f64>| {
         macro_rules! output {
             ($type:ty) => {
-                Image::new(
+                Mat::new(
                     image.width(),
                     image.height(),
                     image.channels(),
@@ -210,7 +210,7 @@ pub fn normalize(
 /// # Errors
 ///
 /// Fails with [`ArithError::ShapeMismatch`] when dimensions or channel counts differ.
-pub fn binary(a: &Image, b: &Image, op: BinaryOp) -> Result<Image, ArithError> {
+pub fn binary(a: &Mat, b: &Mat, op: BinaryOp) -> Result<Mat, ArithError> {
     check_shape(a, b)?;
     let bits = |x: f64| x.round() as i64;
     Ok(match op {
@@ -229,7 +229,7 @@ pub fn binary(a: &Image, b: &Image, op: BinaryOp) -> Result<Image, ArithError> {
 /// # Errors
 ///
 /// Fails when shapes differ or `alpha` is not finite in `[0.0, 1.0]`.
-pub fn blend(a: &Image, b: &Image, alpha: f64) -> Result<Image, ArithError> {
+pub fn blend(a: &Mat, b: &Mat, alpha: f64) -> Result<Mat, ArithError> {
     check_shape(a, b)?;
     if !alpha.is_finite() || !(0.0..=1.0).contains(&alpha) {
         return Err(ArithError::InvalidParam(
@@ -241,29 +241,25 @@ pub fn blend(a: &Image, b: &Image, alpha: f64) -> Result<Image, ArithError> {
 }
 
 /// Applies `op` to each pair of samples in f64 and stores the result in `a`'s sample type.
-fn combine(a: &Image, b: &Image, op: impl Fn(f64, f64) -> f64) -> Image {
-    dispatch_image!(a, a: T => match b.as_slice::<T>() {
+fn combine(a: &Mat, b: &Mat, op: impl Fn(f64, f64) -> f64) -> Mat {
+    dispatch_mat!(a, a: T => match b.as_slice::<T>() {
         Some(b) => zip_samples(a, b, op),
         None => zip_samples(a, b.to_buf::<f64>().as_slice(), op),
     })
 }
 
-fn zip_samples<T: Sample, U: Sample>(
-    a: &ImageBuf<T>,
-    b: &[U],
-    op: impl Fn(f64, f64) -> f64,
-) -> Image {
+fn zip_samples<T: Sample, U: Sample>(a: &MatBuf<T>, b: &[U], op: impl Fn(f64, f64) -> f64) -> Mat {
     let samples = a
         .as_slice()
         .iter()
         .zip(b)
         .map(|(x, y)| T::from_f64(op(x.to_f64(), y.to_f64())))
         .collect();
-    Image::new(a.width(), a.height(), a.channels(), samples)
+    Mat::new(a.width(), a.height(), a.channels(), samples)
         .expect("the output keeps the extents of a")
 }
 
-fn check_shape(a: &Image, b: &Image) -> Result<(), ArithError> {
+fn check_shape(a: &Mat, b: &Mat) -> Result<(), ArithError> {
     if a.width() != b.width() || a.height() != b.height() || a.channels() != b.channels() {
         return Err(ArithError::ShapeMismatch {
             first: (a.width(), a.height(), a.channels()),
@@ -279,8 +275,8 @@ mod tests {
 
     #[test]
     fn abs_diff_and_saturating_add_work_on_u8() {
-        let a = Image::new(2, 1, 1, vec![200u8, 30]).unwrap();
-        let b = Image::new(2, 1, 1, vec![100u8, 80]).unwrap();
+        let a = Mat::new(2, 1, 1, vec![200u8, 30]).unwrap();
+        let b = Mat::new(2, 1, 1, vec![100u8, 80]).unwrap();
         let added = binary(&a, &b, BinaryOp::Add).unwrap();
         assert_eq!(added.as_slice::<u8>().unwrap(), &[255, 110]);
         let diff = binary(&a, &b, BinaryOp::AbsDiff).unwrap();
@@ -289,15 +285,15 @@ mod tests {
 
     #[test]
     fn blend_interpolates_images() {
-        let a = Image::new(2, 1, 1, vec![0u8, 200]).unwrap();
-        let b = Image::new(2, 1, 1, vec![100u8, 100]).unwrap();
+        let a = Mat::new(2, 1, 1, vec![0u8, 200]).unwrap();
+        let b = Mat::new(2, 1, 1, vec![100u8, 100]).unwrap();
         let mixed = blend(&a, &b, 0.25).unwrap();
         assert_eq!(mixed.as_slice::<u8>().unwrap(), &[75, 125]);
     }
 
     #[test]
     fn normalization_supports_norms_and_output_types() {
-        let image = Image::new(2, 2, 1, vec![-3.0f64, 0.0, 3.0, 4.0]).unwrap();
+        let image = Mat::new(2, 2, 1, vec![-3.0f64, 0.0, 3.0, 4.0]).unwrap();
 
         let min_max = normalize(&image, 0.0, 1.0, NormType::MinMax, SampleType::F32).unwrap();
         assert_eq!(
@@ -341,11 +337,11 @@ mod tests {
 
     #[test]
     fn normalization_reverses_ranges_and_rejects_non_finite_input() {
-        let image = Image::new(2, 1, 2, vec![0u16, 10, 20, 30]).unwrap();
+        let image = Mat::new(2, 1, 2, vec![0u16, 10, 20, 30]).unwrap();
         let output = normalize(&image, 255.0, 0.0, NormType::MinMax, SampleType::U8).unwrap();
         assert_eq!(output.as_slice::<u8>(), Some(&[255, 170, 85, 0][..]));
 
-        let invalid = Image::new(1, 1, 1, vec![f32::NAN]).unwrap();
+        let invalid = Mat::new(1, 1, 1, vec![f32::NAN]).unwrap();
         assert_eq!(
             normalize(&invalid, 0.0, 1.0, NormType::MinMax, SampleType::F32),
             Err(NormalizeError::NonFiniteSample)

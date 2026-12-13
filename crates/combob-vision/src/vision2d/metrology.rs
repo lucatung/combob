@@ -4,7 +4,7 @@ use std::error::Error;
 use std::fmt;
 
 use crate::color::{GrayscaleStandard, grayscale};
-use crate::image::Image;
+use crate::mat::Mat;
 
 /// Fitting strategy for 2D geometric primitives.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -353,10 +353,7 @@ pub fn fit_circle(
 /// # Errors
 ///
 /// Fails when caliper dimensions, sigma, contrast, or angle are invalid.
-pub fn caliper_edges(
-    image: &Image,
-    params: CaliperParams,
-) -> Result<CaliperResult, MetrologyError> {
+pub fn caliper_edges(image: &Mat, params: CaliperParams) -> Result<CaliperResult, MetrologyError> {
     if ![
         params.cx,
         params.cy,
@@ -690,7 +687,7 @@ impl Lcg {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::image::SampleType;
+    use crate::mat::SampleType;
 
     #[test]
     fn fit_line_recovers_slope_with_outliers_via_ransac() {
@@ -725,7 +722,7 @@ mod tests {
 
     #[test]
     fn caliper_measures_bright_bar_width_accurately() {
-        let mut img = Image::zeros(80, 40, 1, SampleType::U8).unwrap();
+        let mut img = Mat::zeros(80, 40, 1, SampleType::U8).unwrap();
         for y in 0..40 {
             for x in 20..50 {
                 img.set(x, y, 0, 220.0);

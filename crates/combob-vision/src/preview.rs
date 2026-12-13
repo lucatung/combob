@@ -8,8 +8,8 @@
 //!
 //! These helpers only read samples, so they cost nothing for a host that never displays an image.
 
-use crate::dispatch_image;
-use crate::image::{Image, Sample, SampleType};
+use crate::dispatch_mat;
+use crate::mat::{Mat, Sample, SampleType};
 
 /// How sample values map to display levels. See the [module documentation](self).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -49,7 +49,7 @@ pub struct Histogram {
 }
 
 /// Converts `image` to display pixels at full resolution.
-pub fn to_rgba(image: &Image, range: DisplayRange) -> Rgba {
+pub fn to_rgba(image: &Mat, range: DisplayRange) -> Rgba {
     let full = full_display_range(image);
     let (low, high) = match range {
         DisplayRange::Full => full,
@@ -67,7 +67,7 @@ pub fn to_rgba(image: &Image, range: DisplayRange) -> Rgba {
     let pixels = image.width() as usize * image.height() as usize;
     let mut out = vec![255u8; pixels * 4];
     let level = |value: f64| u8::from_f64((value - low) * scale);
-    dispatch_image!(image, buf => {
+    dispatch_mat!(image, buf => {
         let source = buf.as_slice().chunks_exact(channels);
         for (pixel, out) in source.zip(out.as_chunks_mut::<4>().0) {
             let first = level(pixel[0].to_f64());
@@ -92,7 +92,7 @@ pub fn to_rgba(image: &Image, range: DisplayRange) -> Rgba {
 /// sampling with [`DisplayRange::Full`]. A smaller image keeps its size.
 ///
 /// Reads only the pixels it shows, so it costs the thumbnail's area, not the image's.
-pub fn thumbnail(image: &Image, max_side: u32) -> Rgba {
+pub fn thumbnail(image: &Mat, max_side: u32) -> Rgba {
     let longest = image.width().max(image.height());
     let scale = (f64::from(max_side) / f64::from(longest)).min(1.0);
     let width = ((f64::from(image.width()) * scale).round() as u32).max(1);
@@ -127,14 +127,14 @@ pub fn thumbnail(image: &Image, max_side: u32) -> Rgba {
 }
 
 /// The minimum, maximum, mean, and standard deviation of every channel, in channel order.
-pub fn statistics(image: &Image) -> Vec<ChannelStats> {
+pub fn statistics(image: &Mat) -> Vec<ChannelStats> {
     let channels = image.channels() as usize;
     let count = (image.width() as usize * image.height() as usize) as f64;
     let mut sums = vec![0.0; channels];
     let mut squares = vec![0.0; channels];
     let mut minima = vec![f64::INFINITY; channels];
     let mut maxima = vec![f64::NEG_INFINITY; channels];
-    dispatch_image!(image, buf => {
+    dispatch_mat!(image, buf => {
         for pixel in buf.as_slice().chunks_exact(channels) {
             for (channel, value) in pixel.iter().enumerate() {
                 let value = value.to_f64();
@@ -162,13 +162,13 @@ pub fn statistics(image: &Image) -> Vec<ChannelStats> {
 /// maximum. When every sample is equal, they all land in the first bin.
 ///
 /// Panics when `channel` is out of range or `bins` is zero.
-pub fn histogram(image: &Image, channel: u32, bins: usize) -> Histogram {
+pub fn histogram(image: &Mat, channel: u32, bins: usize) -> Histogram {
     assert!(channel < image.channels(), "channel is out of range");
     assert!(bins > 0, "a histogram needs at least one bin");
     let channels = image.channels() as usize;
     let channel = channel as usize;
     let mut counts = vec![0u32; bins];
-    dispatch_image!(image, buf => {
+    dispatch_mat!(image, buf => {
         let samples = || buf.as_slice()[channel..].iter().step_by(channels).map(|v| v.to_f64());
         let low = samples().fold(f64::INFINITY, f64::min);
         let high = samples().fold(f64::NEG_INFINITY, f64::max);
@@ -185,7 +185,7 @@ pub fn histogram(image: &Image, channel: u32, bins: usize) -> Histogram {
     })
 }
 
-fn full_display_range(image: &Image) -> (f64, f64) {
+fn full_display_range(image: &Mat) -> (f64, f64) {
     match image.sample_type() {
         SampleType::U8 => (0.0, u8::MAX as f64),
         SampleType::U16 => (0.0, u16::MAX as f64),
@@ -201,8 +201,8 @@ fn full_display_range(image: &Image) -> (f64, f64) {
 mod tests {
     use super::*;
 
-    fn gray(width: u32, height: u32, values: Vec<u8>) -> Image {
-        Image::new(width, height, 1, values).unwrap()
+    fn gray(width: u32, height: u32, values: Vec<u8>) -> Mat {
+        Mat::new(width, height, 1, values).unwrap()
     }
 
     #[test]
@@ -224,7 +224,7 @@ mod tests {
 
     #[test]
     fn color_images_keep_their_channels_and_drop_alpha() {
-        let image = Image::new(1, 1, 4, vec![10u8, 20, 30, 0]).unwrap();
+        let image = Mat::new(1, 1, 4, vec![10u8, 20, 30, 0]).unwrap();
 
         assert_eq!(
             to_rgba(&image, DisplayRange::Full).pixels,
@@ -234,8 +234,8 @@ mod tests {
 
     #[test]
     fn signed_and_float_samples_map_through_their_own_ranges() {
-        let signed = Image::new(2, 1, 1, vec![i8::MIN, i8::MAX]).unwrap();
-        let float = Image::new(3, 1, 1, vec![-1.0f32, 0.5, 2.0]).unwrap();
+        let signed = Mat::new(2, 1, 1, vec![i8::MIN, i8::MAX]).unwrap();
+        let float = Mat::new(3, 1, 1, vec![-1.0f32, 0.5, 2.0]).unwrap();
 
         let signed = to_rgba(&signed, DisplayRange::Full);
         let float = to_rgba(&float, DisplayRange::Full);
@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn floating_point_display_uses_observed_tiff_like_values() {
-        let image = Image::new(3, 1, 1, vec![100.0f32, 250.0, 400.0]).unwrap();
+        let image = Mat::new(3, 1, 1, vec![100.0f32, 250.0, 400.0]).unwrap();
 
         assert_eq!(
             to_rgba(&image, DisplayRange::Full).pixels,
@@ -260,7 +260,7 @@ mod tests {
 
     #[test]
     fn a_thumbnail_fits_the_requested_side_and_samples_the_source() {
-        let image = Image::new(8, 4, 1, (0..32u8).map(|v| v * 8).collect::<Vec<_>>()).unwrap();
+        let image = Mat::new(8, 4, 1, (0..32u8).map(|v| v * 8).collect::<Vec<_>>()).unwrap();
 
         let small = thumbnail(&image, 4);
         let same = thumbnail(&image, 100);
@@ -275,7 +275,7 @@ mod tests {
 
     #[test]
     fn statistics_summarize_each_channel() {
-        let image = Image::new(2, 1, 2, vec![0u8, 10, 4, 10]).unwrap();
+        let image = Mat::new(2, 1, 2, vec![0u8, 10, 4, 10]).unwrap();
 
         let stats = statistics(&image);
 

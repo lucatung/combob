@@ -7,7 +7,7 @@
 //! only when its report changes, so a large image cannot make the interface sluggish.
 
 use combob_utils::i18n::{LocalizedDynamicText, localized};
-use combob_vision::image::Image;
+use combob_vision::mat::Mat;
 use combob_vision::preview::{self, DisplayRange};
 use combob_workflow::{
     ImageAnnotation, ImageAnnotationShape, ImageEdit, Metrics, NodeId, NodeReport, NodeStatus,
@@ -348,7 +348,7 @@ impl Inspector {
     }
 
     /// Rebuilds the display texture when the node, output port, report, or display range changed.
-    fn refresh(&mut self, ui: &Ui, node: NodeId, port: usize, sequence: u64, image: &Image) {
+    fn refresh(&mut self, ui: &Ui, node: NodeId, port: usize, sequence: u64, image: &Mat) {
         let target_changed = self
             .shown
             .as_ref()
@@ -388,7 +388,7 @@ impl Inspector {
         }
     }
 
-    fn viewer_controls(&mut self, ui: &mut Ui, image: &Image, annotations: &[ImageAnnotation]) {
+    fn viewer_controls(&mut self, ui: &mut Ui, image: &Mat, annotations: &[ImageAnnotation]) {
         ui.horizontal(|ui| {
             let channels = image.channels().to_string();
             let channel_plural = if image.channels() == 1 { "" } else { "s" };
@@ -449,7 +449,7 @@ impl Inspector {
     fn viewer(
         &mut self,
         ui: &mut Ui,
-        image: &Image,
+        image: &Mat,
         annotations: &[ImageAnnotation],
         roi: Option<Roi>,
     ) -> RoiEdit {
@@ -829,7 +829,7 @@ fn texture_options(nearest: bool) -> TextureOptions {
     }
 }
 
-fn shown_image(image: &Image, range: DisplayRange) -> ColorImage {
+fn shown_image(image: &Mat, range: DisplayRange) -> ColorImage {
     let pixels = preview::to_rgba(image, range);
     ColorImage::from_rgba_unmultiplied(
         [pixels.width as usize, pixels.height as usize],
@@ -858,7 +858,7 @@ fn checker(painter: &egui::Painter, rect: Rect) {
     }
 }
 
-fn pixel_text(image: &Image, x: u32, y: u32) -> String {
+fn pixel_text(image: &Mat, x: u32, y: u32) -> String {
     let values: Vec<String> = (0..image.channels())
         .map(|channel| number_text(image.get(x, y, channel)))
         .collect();

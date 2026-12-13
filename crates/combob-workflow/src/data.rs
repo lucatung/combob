@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use combob_vision::image::Image;
+use combob_vision::mat::Mat;
 use combob_vision::point_cloud::PointCloud;
 use serde::{Deserialize, Serialize};
 
@@ -252,15 +252,15 @@ pub enum ImageEdit {
 /// presentation metadata are ignored when the payload is passed to another image operator.
 #[derive(Clone, Debug)]
 pub struct AnnotatedImage {
-    image: Arc<Image>,
-    inspector_image: Option<Arc<Image>>,
+    image: Arc<Mat>,
+    inspector_image: Option<Arc<Mat>>,
     annotations: Arc<[ImageAnnotation]>,
     edit: Option<ImageEdit>,
 }
 
 impl AnnotatedImage {
     /// Pairs `image` with presentation-only annotations without changing its pixels.
-    pub fn new(image: Arc<Image>, annotations: impl IntoIterator<Item = ImageAnnotation>) -> Self {
+    pub fn new(image: Arc<Mat>, annotations: impl IntoIterator<Item = ImageAnnotation>) -> Self {
         Self {
             image,
             inspector_image: None,
@@ -270,7 +270,7 @@ impl AnnotatedImage {
     }
 
     /// Uses a different, presentation-only image as the inspector's base layer.
-    pub fn with_inspector_image(mut self, image: Arc<Image>) -> Self {
+    pub fn with_inspector_image(mut self, image: Arc<Mat>) -> Self {
         self.inspector_image = Some(image);
         self
     }
@@ -282,12 +282,12 @@ impl AnnotatedImage {
     }
 
     /// The image pixels consumed by downstream image operators.
-    pub fn image(&self) -> &Arc<Image> {
+    pub fn image(&self) -> &Arc<Mat> {
         &self.image
     }
 
     /// The image displayed by an inspector, or the processing image when no override is present.
-    pub fn inspector_image(&self) -> &Arc<Image> {
+    pub fn inspector_image(&self) -> &Arc<Mat> {
         self.inspector_image.as_ref().unwrap_or(&self.image)
     }
 
@@ -305,7 +305,7 @@ impl AnnotatedImage {
 /// A runtime value flowing across a workflow connection.
 #[derive(Clone, Debug)]
 pub enum Payload {
-    Image(Arc<Image>),
+    Image(Arc<Mat>),
     AnnotatedImage(Arc<AnnotatedImage>),
     PointCloud(Arc<PointCloud>),
     Table(Arc<Table>),
@@ -322,7 +322,7 @@ impl Payload {
         }
     }
 
-    pub fn as_image(&self) -> Option<&Arc<Image>> {
+    pub fn as_image(&self) -> Option<&Arc<Mat>> {
         match self {
             Self::Image(image) => Some(image),
             Self::AnnotatedImage(image) => Some(image.image()),
@@ -401,7 +401,7 @@ impl Payload {
     }
 }
 
-fn image_summary(image: &Image) -> String {
+fn image_summary(image: &Mat) -> String {
     format!(
         "{}×{} · {}ch {}",
         image.width(),
@@ -440,7 +440,7 @@ mod tests {
 
     #[test]
     fn annotated_image_remains_an_image_payload() {
-        let image = Arc::new(Image::new(2, 1, 1, vec![10u8, 20]).unwrap());
+        let image = Arc::new(Mat::new(2, 1, 1, vec![10u8, 20]).unwrap());
         let annotated = Payload::AnnotatedImage(Arc::new(AnnotatedImage::new(
             Arc::clone(&image),
             [ImageAnnotation {
@@ -457,8 +457,8 @@ mod tests {
 
     #[test]
     fn annotated_image_keeps_inspector_metadata_separate_from_pixels() {
-        let processing = Arc::new(Image::new(1, 1, 1, vec![8u8]).unwrap());
-        let preview = Arc::new(Image::new(4, 3, 1, vec![0u8; 12]).unwrap());
+        let processing = Arc::new(Mat::new(1, 1, 1, vec![8u8]).unwrap());
+        let preview = Arc::new(Mat::new(4, 3, 1, vec![0u8; 12]).unwrap());
         let edit = ImageEdit::Rectangle {
             x_param: "left",
             y_param: "top",

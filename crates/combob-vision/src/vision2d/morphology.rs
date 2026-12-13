@@ -1,4 +1,4 @@
-//! Binary and grayscale morphological operations over [`Image`].
+//! Binary and grayscale morphological operations over [`Mat`].
 //!
 //! Rectangular (`Box`) structuring elements use separable 1D monotonic-deque sliding min/max so
 //! runtime is `O(1)` amortized per pixel regardless of radius. `Cross` and `Disk` elements use a
@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::error::Error;
 use std::fmt;
 
-use crate::image::Image;
+use crate::mat::Mat;
 
 /// The shape of a morphological structuring element.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -40,7 +40,7 @@ impl Error for MorphError {}
 /// # Errors
 ///
 /// Fails with [`MorphError::ZeroRadius`] when `radius` is zero.
-pub fn erode(image: &Image, radius: u32, shape: StructuringElement) -> Result<Image, MorphError> {
+pub fn erode(image: &Mat, radius: u32, shape: StructuringElement) -> Result<Mat, MorphError> {
     morph_extrema(image, radius, shape, false)
 }
 
@@ -49,50 +49,42 @@ pub fn erode(image: &Image, radius: u32, shape: StructuringElement) -> Result<Im
 /// # Errors
 ///
 /// Fails with [`MorphError::ZeroRadius`] when `radius` is zero.
-pub fn dilate(image: &Image, radius: u32, shape: StructuringElement) -> Result<Image, MorphError> {
+pub fn dilate(image: &Mat, radius: u32, shape: StructuringElement) -> Result<Mat, MorphError> {
     morph_extrema(image, radius, shape, true)
 }
 
 /// Morphological opening (`dilate(erode(image))`), which removes small bright features.
-pub fn open(image: &Image, radius: u32, shape: StructuringElement) -> Result<Image, MorphError> {
+pub fn open(image: &Mat, radius: u32, shape: StructuringElement) -> Result<Mat, MorphError> {
     let eroded = erode(image, radius, shape)?;
     dilate(&eroded, radius, shape)
 }
 
 /// Morphological closing (`erode(dilate(image))`), which fills small dark holes.
-pub fn close(image: &Image, radius: u32, shape: StructuringElement) -> Result<Image, MorphError> {
+pub fn close(image: &Mat, radius: u32, shape: StructuringElement) -> Result<Mat, MorphError> {
     let dilated = dilate(image, radius, shape)?;
     erode(&dilated, radius, shape)
 }
 
 /// Morphological gradient (`dilate(image) - erode(image)`).
-pub fn gradient(
-    image: &Image,
-    radius: u32,
-    shape: StructuringElement,
-) -> Result<Image, MorphError> {
+pub fn gradient(image: &Mat, radius: u32, shape: StructuringElement) -> Result<Mat, MorphError> {
     let d = dilate(image, radius, shape)?;
     let e = erode(image, radius, shape)?;
     Ok(subtract_planes(image, &d, &e))
 }
 
 /// White top-hat (`image - open(image)`), isolating bright features smaller than the element.
-pub fn top_hat(image: &Image, radius: u32, shape: StructuringElement) -> Result<Image, MorphError> {
+pub fn top_hat(image: &Mat, radius: u32, shape: StructuringElement) -> Result<Mat, MorphError> {
     let opened = open(image, radius, shape)?;
     Ok(subtract_planes(image, image, &opened))
 }
 
 /// Black hat (`close(image) - image`), isolating dark features smaller than the element.
-pub fn black_hat(
-    image: &Image,
-    radius: u32,
-    shape: StructuringElement,
-) -> Result<Image, MorphError> {
+pub fn black_hat(image: &Mat, radius: u32, shape: StructuringElement) -> Result<Mat, MorphError> {
     let closed = close(image, radius, shape)?;
     Ok(subtract_planes(image, &closed, image))
 }
 
-fn subtract_planes(template: &Image, a: &Image, b: &Image) -> Image {
+fn subtract_planes(template: &Mat, a: &Mat, b: &Mat) -> Mat {
     let planes = a
         .channel_planes()
         .into_iter()
@@ -103,11 +95,11 @@ fn subtract_planes(template: &Image, a: &Image, b: &Image) -> Image {
 }
 
 fn morph_extrema(
-    image: &Image,
+    image: &Mat,
     radius: u32,
     shape: StructuringElement,
     is_max: bool,
-) -> Result<Image, MorphError> {
+) -> Result<Mat, MorphError> {
     if radius == 0 {
         return Err(MorphError::ZeroRadius);
     }
@@ -271,7 +263,7 @@ mod tests {
                 data[y * 11 + x] = 255;
             }
         }
-        let img = Image::new(11, 11, 1, data).unwrap();
+        let img = Mat::new(11, 11, 1, data).unwrap();
         let opened = open(&img, 1, StructuringElement::Box).unwrap();
         assert_eq!(opened.get(1, 1, 0), 0.0);
         assert_eq!(opened.get(6, 6, 0), 255.0);
@@ -281,7 +273,7 @@ mod tests {
     fn close_fills_single_pixel_hole() {
         let mut data = vec![255u8; 7 * 7];
         data[3 * 7 + 3] = 0;
-        let img = Image::new(7, 7, 1, data).unwrap();
+        let img = Mat::new(7, 7, 1, data).unwrap();
         let closed = close(&img, 1, StructuringElement::Cross).unwrap();
         assert_eq!(closed.get(3, 3, 0), 255.0);
     }

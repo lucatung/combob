@@ -106,7 +106,7 @@ fn has_image_extension(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::image::SampleType;
+    use crate::mat::SampleType;
     use crate::testing::TempDir;
 
     fn write_rgb(path: &Path, width: u32, height: u32, value: u8) {

@@ -1,4 +1,4 @@
-//! Spatial filters over an [`Image`].
+//! Spatial filters over a [`Mat`].
 //!
 //! Every filter processes each channel independently and returns a new image with the same
 //! dimensions, channel count, and sample type as its input. Neighborhoods are square and clamped to
@@ -11,7 +11,7 @@
 use std::error::Error;
 use std::fmt;
 
-use crate::image::Image;
+use crate::mat::Mat;
 
 /// Why a filter could not run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -39,7 +39,7 @@ impl Error for FilterError {}
 ///
 /// Uses an integral image, so the cost does not grow with the radius. Fails with
 /// [`FilterError::ZeroRadius`] when `radius` is zero.
-pub fn mean(image: &Image, radius: u32) -> Result<Image, FilterError> {
+pub fn mean(image: &Mat, radius: u32) -> Result<Mat, FilterError> {
     if radius == 0 {
         return Err(FilterError::ZeroRadius);
     }
@@ -58,7 +58,7 @@ pub fn mean(image: &Image, radius: u32) -> Result<Image, FilterError> {
 ///
 /// At the border, where the clamped neighborhood can have an even number of samples, the upper
 /// median is used. Fails with [`FilterError::ZeroRadius`] when `radius` is zero.
-pub fn median(image: &Image, radius: u32) -> Result<Image, FilterError> {
+pub fn median(image: &Mat, radius: u32) -> Result<Mat, FilterError> {
     if radius == 0 {
         return Err(FilterError::ZeroRadius);
     }
@@ -77,7 +77,7 @@ pub fn median(image: &Image, radius: u32) -> Result<Image, FilterError> {
 ///
 /// The kernel extends three standard deviations on each side, clipped to the image. Fails with
 /// [`FilterError::InvalidSigma`] when `sigma` is not finite and greater than zero.
-pub fn gaussian(image: &Image, sigma: f64) -> Result<Image, FilterError> {
+pub fn gaussian(image: &Mat, sigma: f64) -> Result<Mat, FilterError> {
     if !sigma.is_finite() || sigma <= 0.0 {
         return Err(FilterError::InvalidSigma);
     }
@@ -190,7 +190,7 @@ fn gaussian_plane(plane: &[f64], width: usize, height: usize, weights: &[f64]) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::image::SampleType;
+    use crate::mat::SampleType;
 
     fn assert_close(actual: f64, expected: f64) {
         assert!(
@@ -201,7 +201,7 @@ mod tests {
 
     #[test]
     fn mean_averages_the_clamped_neighborhood_at_every_pixel() {
-        let mut image = Image::zeros(3, 3, 1, SampleType::U8).unwrap();
+        let mut image = Mat::zeros(3, 3, 1, SampleType::U8).unwrap();
         image.set(1, 1, 0, 255.0);
         let blurred = mean(&image, 1).unwrap();
         assert_eq!(blurred.sample_type(), SampleType::U8);
@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn mean_of_a_uniform_image_is_that_value() {
-        let image = Image::new(5, 4, 1, vec![10u8; 20]).unwrap();
+        let image = Mat::new(5, 4, 1, vec![10u8; 20]).unwrap();
         assert_eq!(
             mean(&image, 3).unwrap().as_slice::<u8>().unwrap(),
             &[10; 20]
@@ -223,14 +223,14 @@ mod tests {
 
     #[test]
     fn mean_keeps_floating_point_averages_exact() {
-        let image = Image::new(2, 1, 1, vec![0.0f64, 1.0]).unwrap();
+        let image = Mat::new(2, 1, 1, vec![0.0f64, 1.0]).unwrap();
         let averaged = mean(&image, 1).unwrap();
         assert_eq!(averaged.as_slice::<f64>().unwrap(), &[0.5, 0.5]);
     }
 
     #[test]
     fn median_removes_an_isolated_outlier() {
-        let mut image = Image::new(5, 5, 1, vec![10u8; 25]).unwrap();
+        let mut image = Mat::new(5, 5, 1, vec![10u8; 25]).unwrap();
         image.set(2, 2, 0, 255.0);
         let denoised = median(&image, 1).unwrap();
         assert_eq!(denoised.as_slice::<u8>().unwrap(), &[10; 25]);
@@ -238,7 +238,7 @@ mod tests {
 
     #[test]
     fn median_of_distinct_values_picks_the_middle() {
-        let image = Image::new(3, 3, 1, vec![1u8, 2, 3, 4, 5, 6, 7, 8, 9]).unwrap();
+        let image = Mat::new(3, 3, 1, vec![1u8, 2, 3, 4, 5, 6, 7, 8, 9]).unwrap();
         let filtered = median(&image, 1).unwrap();
         // Border windows hold 4 or 6 samples and take the upper median; the center holds 9.
         assert_eq!(
@@ -249,12 +249,12 @@ mod tests {
 
     #[test]
     fn gaussian_preserves_uniform_images_and_energy() {
-        let uniform = Image::new(9, 9, 1, vec![100.0f64; 81]).unwrap();
+        let uniform = Mat::new(9, 9, 1, vec![100.0f64; 81]).unwrap();
         for value in gaussian(&uniform, 1.0).unwrap().as_slice::<f64>().unwrap() {
             assert_close(*value, 100.0);
         }
 
-        let mut impulse = Image::zeros(9, 9, 1, SampleType::F64).unwrap();
+        let mut impulse = Mat::zeros(9, 9, 1, SampleType::F64).unwrap();
         impulse.set(4, 4, 0, 255.0);
         let blurred = gaussian(&impulse, 1.0).unwrap();
         let samples = blurred.as_slice::<f64>().unwrap();
@@ -267,7 +267,7 @@ mod tests {
 
     #[test]
     fn filters_keep_channels_independent() {
-        let mut image = Image::zeros(2, 2, 3, SampleType::U8).unwrap();
+        let mut image = Mat::zeros(2, 2, 3, SampleType::U8).unwrap();
         for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
             image.set(x, y, 0, 10.0);
             image.set(x, y, 1, 20.0);
@@ -289,13 +289,13 @@ mod tests {
 
     #[test]
     fn signed_samples_keep_their_sign() {
-        let image = Image::new(3, 1, 1, vec![-30i16, 0, 30]).unwrap();
+        let image = Mat::new(3, 1, 1, vec![-30i16, 0, 30]).unwrap();
         assert_eq!(
             mean(&image, 1).unwrap().as_slice::<i16>().unwrap(),
             &[-15, 0, 15]
         );
 
-        let mut noisy = Image::new(3, 3, 1, vec![-20i16; 9]).unwrap();
+        let mut noisy = Mat::new(3, 3, 1, vec![-20i16; 9]).unwrap();
         noisy.set(1, 1, 0, 100.0);
         assert_eq!(
             median(&noisy, 1).unwrap().as_slice::<i16>().unwrap(),
@@ -305,12 +305,12 @@ mod tests {
 
     #[test]
     fn filters_accept_any_sample_type_and_dimensions() {
-        let image = Image::new(1, 1, 1, vec![42u32]).unwrap();
+        let image = Mat::new(1, 1, 1, vec![42u32]).unwrap();
         assert_eq!(mean(&image, 4).unwrap().get(0, 0, 0), 42.0);
         assert_eq!(median(&image, 4).unwrap().get(0, 0, 0), 42.0);
         assert_eq!(gaussian(&image, 0.1).unwrap().get(0, 0, 0), 42.0);
 
-        let wide = Image::zeros(40, 3, 2, SampleType::U32).unwrap();
+        let wide = Mat::zeros(40, 3, 2, SampleType::U32).unwrap();
         assert_eq!(
             mean(&wide, 100).unwrap().as_slice::<u32>().unwrap(),
             &[0; 240]
@@ -323,7 +323,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_parameters() {
-        let image = Image::new(1, 1, 1, vec![0u8]).unwrap();
+        let image = Mat::new(1, 1, 1, vec![0u8]).unwrap();
         assert_eq!(mean(&image, 0).unwrap_err(), FilterError::ZeroRadius);
         assert_eq!(median(&image, 0).unwrap_err(), FilterError::ZeroRadius);
         assert_eq!(

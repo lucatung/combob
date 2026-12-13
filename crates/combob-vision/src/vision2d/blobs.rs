@@ -1,11 +1,11 @@
 //! Connected-component labeling, blob feature extraction, and contour simplification over binary
-//! [`Image`] masks.
+//! [`Mat`] masks.
 //!
 //! Any non-zero pixel in the first channel of the input image is treated as foreground.
 
 use std::collections::BTreeMap;
 
-use crate::image::Image;
+use crate::mat::Mat;
 
 /// Pixel neighborhood connectivity for connected-component analysis.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -50,7 +50,7 @@ pub struct Contour {
 ///
 /// Returns `(label_image, component_count)` where `label_image` is a single-channel `u32` image
 /// (`0` = background, `1..=component_count` = foreground components).
-pub fn connected_components(mask: &Image, connectivity: Connectivity) -> (Image, u32) {
+pub fn connected_components(mask: &Mat, connectivity: Connectivity) -> (Mat, u32) {
     let w = mask.width() as usize;
     let h = mask.height() as usize;
     let plane = mask.channel_planes().into_iter().next().unwrap_or_default();
@@ -112,14 +112,14 @@ pub fn connected_components(mask: &Image, connectivity: Connectivity) -> (Image,
     }
 
     let out =
-        Image::new(mask.width(), mask.height(), 1, labels).expect("dimensions match source image");
+        Mat::new(mask.width(), mask.height(), 1, labels).expect("dimensions match source image");
     (out, count)
 }
 
 /// Extracts geometric features for every connected blob whose pixel area lies within
 /// `[min_area, max_area]` (inclusive).
 pub fn extract_blobs(
-    mask: &Image,
+    mask: &Mat,
     connectivity: Connectivity,
     min_area: u32,
     max_area: u32,
@@ -232,7 +232,7 @@ pub fn extract_blobs(
 
 /// Traces outer boundary contours for each connected component using Moore-Neighbor tracing,
 /// optionally simplified by Douglas-Peucker when `epsilon > 0.0`.
-pub fn find_contours(mask: &Image, connectivity: Connectivity, epsilon: f64) -> Vec<Contour> {
+pub fn find_contours(mask: &Mat, connectivity: Connectivity, epsilon: f64) -> Vec<Contour> {
     let (label_img, count) = connected_components(mask, connectivity);
     if count == 0 {
         return Vec::new();
@@ -427,7 +427,7 @@ mod tests {
                 data[y * 16 + x] = 255;
             }
         }
-        let mask = Image::new(16, 16, 1, data).unwrap();
+        let mask = Mat::new(16, 16, 1, data).unwrap();
         let (_, count) = connected_components(&mask, Connectivity::Eight);
         assert_eq!(count, 2);
 
@@ -447,7 +447,7 @@ mod tests {
                 data[y * 12 + x] = 255;
             }
         }
-        let mask = Image::new(12, 12, 1, data).unwrap();
+        let mask = Mat::new(12, 12, 1, data).unwrap();
         let contours = find_contours(&mask, Connectivity::Eight, 0.5);
         assert_eq!(contours.len(), 1);
         assert!(contours[0].points.len() >= 4 && contours[0].points.len() <= 6);

@@ -1,4 +1,4 @@
-//! Edge detection, gradient filters, bilateral smoothing, and sharpening over [`Image`].
+//! Edge detection, gradient filters, bilateral smoothing, and sharpening over [`Mat`].
 //!
 //! Gradient and edge detectors convert multi-channel images to grayscale (BT.709) first, while
 //! [`bilateral`] and [`unsharp_mask`] preserve the input image's channel count and sample type.
@@ -9,7 +9,7 @@ use std::fmt;
 
 use crate::color::{GrayscaleStandard, grayscale};
 use crate::filters;
-use crate::image::Image;
+use crate::mat::Mat;
 
 /// Why an edge or gradient filter could not run.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -33,11 +33,11 @@ impl Error for EdgeError {}
 ///
 /// Fails when `radius` is zero or either sigma is not finite and positive.
 pub fn bilateral(
-    image: &Image,
+    image: &Mat,
     radius: u32,
     sigma_space: f64,
     sigma_color: f64,
-) -> Result<Image, EdgeError> {
+) -> Result<Mat, EdgeError> {
     if radius == 0 {
         return Err(EdgeError::InvalidParam(
             "bilateral radius must be at least 1".into(),
@@ -107,7 +107,7 @@ pub fn bilateral(
 /// # Errors
 ///
 /// Fails if the input cannot be converted to grayscale.
-pub fn sobel(image: &Image) -> Result<(Image, Image), EdgeError> {
+pub fn sobel(image: &Mat) -> Result<(Mat, Mat), EdgeError> {
     gradient_pair(image, [1.0, 2.0, 1.0], [-1.0, 0.0, 1.0])
 }
 
@@ -117,7 +117,7 @@ pub fn sobel(image: &Image) -> Result<(Image, Image), EdgeError> {
 /// # Errors
 ///
 /// Fails if the input cannot be converted to grayscale.
-pub fn scharr(image: &Image) -> Result<(Image, Image), EdgeError> {
+pub fn scharr(image: &Mat) -> Result<(Mat, Mat), EdgeError> {
     gradient_pair(image, [3.0, 10.0, 3.0], [-1.0, 0.0, 1.0])
 }
 
@@ -126,7 +126,7 @@ pub fn scharr(image: &Image) -> Result<(Image, Image), EdgeError> {
 /// # Errors
 ///
 /// Fails if the input cannot be converted to grayscale.
-pub fn laplacian(image: &Image, eight_connected: bool) -> Result<Image, EdgeError> {
+pub fn laplacian(image: &Mat, eight_connected: bool) -> Result<Mat, EdgeError> {
     let gray = to_gray_plane(image)?;
     let width = image.width() as usize;
     let height = image.height() as usize;
@@ -152,7 +152,7 @@ pub fn laplacian(image: &Image, eight_connected: bool) -> Result<Image, EdgeErro
             out[y as usize * width + x as usize] = response as f32;
         }
     }
-    Ok(Image::new(image.width(), image.height(), 1, out).expect("dimensions match source image"))
+    Ok(Mat::new(image.width(), image.height(), 1, out).expect("dimensions match source image"))
 }
 
 /// Sharpens an image using unsharp masking: `src + amount * (src - gaussian(src, sigma))`.
@@ -160,7 +160,7 @@ pub fn laplacian(image: &Image, eight_connected: bool) -> Result<Image, EdgeErro
 /// # Errors
 ///
 /// Fails when `sigma` is invalid or `amount` is not finite.
-pub fn unsharp_mask(image: &Image, sigma: f64, amount: f64) -> Result<Image, EdgeError> {
+pub fn unsharp_mask(image: &Mat, sigma: f64, amount: f64) -> Result<Mat, EdgeError> {
     if !amount.is_finite() {
         return Err(EdgeError::InvalidParam(
             "unsharp mask amount must be finite".into(),
@@ -192,11 +192,11 @@ pub fn unsharp_mask(image: &Image, sigma: f64, amount: f64) -> Result<Image, Edg
 ///
 /// Fails when `sigma` is invalid or thresholds are non-finite / negative / inverted.
 pub fn canny(
-    image: &Image,
+    image: &Mat,
     sigma: f64,
     low_threshold: f64,
     high_threshold: f64,
-) -> Result<Image, EdgeError> {
+) -> Result<Mat, EdgeError> {
     if !low_threshold.is_finite()
         || !high_threshold.is_finite()
         || low_threshold < 0.0
@@ -286,7 +286,7 @@ pub fn canny(
         }
     }
 
-    Ok(Image::new(image.width(), image.height(), 1, edges).expect("dimensions match source image"))
+    Ok(Mat::new(image.width(), image.height(), 1, edges).expect("dimensions match source image"))
 }
 
 pub(crate) fn separable_gradients(
@@ -301,11 +301,7 @@ pub(crate) fn separable_gradients(
     (gx, gy)
 }
 
-fn gradient_pair(
-    image: &Image,
-    smooth: [f64; 3],
-    deriv: [f64; 3],
-) -> Result<(Image, Image), EdgeError> {
+fn gradient_pair(image: &Mat, smooth: [f64; 3], deriv: [f64; 3]) -> Result<(Mat, Mat), EdgeError> {
     let gray = to_gray_plane(image)?;
     let width = image.width() as usize;
     let height = image.height() as usize;
@@ -321,9 +317,9 @@ fn gradient_pair(
         ang.push(deg as f32);
     }
     let mag_img =
-        Image::new(image.width(), image.height(), 1, mag).expect("dimensions match source image");
+        Mat::new(image.width(), image.height(), 1, mag).expect("dimensions match source image");
     let ang_img =
-        Image::new(image.width(), image.height(), 1, ang).expect("dimensions match source image");
+        Mat::new(image.width(), image.height(), 1, ang).expect("dimensions match source image");
     Ok((mag_img, ang_img))
 }
 
@@ -356,7 +352,7 @@ fn convolve_separable_3x3(
     out
 }
 
-fn to_gray_plane(image: &Image) -> Result<Vec<f64>, EdgeError> {
+fn to_gray_plane(image: &Mat) -> Result<Vec<f64>, EdgeError> {
     let gray = grayscale(image, GrayscaleStandard::Bt709)
         .map_err(|error| EdgeError::InvalidParam(error.to_string()))?;
     Ok(gray.channel_planes().into_iter().next().unwrap_or_default())
@@ -374,7 +370,7 @@ mod tests {
                 data[y * 8 + x] = 200;
             }
         }
-        let img = Image::new(8, 8, 1, data).unwrap();
+        let img = Mat::new(8, 8, 1, data).unwrap();
         let (mag, ang) = sobel(&img).unwrap();
         assert!(mag.get(4, 4, 0) > 400.0);
         assert_eq!(mag.get(0, 4, 0), 0.0);
@@ -389,7 +385,7 @@ mod tests {
                 data[y * 24 + x] = 255;
             }
         }
-        let img = Image::new(24, 24, 1, data).unwrap();
+        let img = Mat::new(24, 24, 1, data).unwrap();
         let edges = canny(&img, 1.0, 50.0, 150.0).unwrap();
         let edge_count = edges
             .as_slice::<u8>()
@@ -410,7 +406,7 @@ mod tests {
                 data[y * 9 + x] = 200;
             }
         }
-        let img = Image::new(9, 9, 1, data).unwrap();
+        let img = Mat::new(9, 9, 1, data).unwrap();
         let out = bilateral(&img, 2, 2.0, 15.0).unwrap();
         assert!(out.get(4, 4, 0) < 5.0);
         assert!(out.get(5, 4, 0) > 195.0);

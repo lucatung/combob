@@ -1,6 +1,6 @@
 //! Image files on disk: decoding and encoding supported image formats.
 //!
-//! [`open`] decodes a file into an [`Image`] and [`save`] writes one back, so this module is the
+//! [`open`] decodes a file into a [`Mat`] and [`save`] writes one back, so this module is the
 //! crate's only contact with the `image` dependency. Both touch the disk and may block, so call
 //! them from a worker thread.
 //!
@@ -15,7 +15,7 @@ use std::path::Path;
 
 use image::{DynamicImage, ImageBuffer, ImageFormat, Pixel};
 
-use crate::image::Image;
+use crate::mat::Mat;
 use crate::preview::{self, DisplayRange};
 
 /// Why an image file could not be read or written.
@@ -36,23 +36,23 @@ impl Error for FileError {}
 /// [module documentation](self).
 ///
 /// Fails with [`FileError`] when the file cannot be opened or decoded.
-pub fn open(path: impl AsRef<Path>) -> Result<Image, FileError> {
+pub fn open(path: impl AsRef<Path>) -> Result<Mat, FileError> {
     let path = path.as_ref();
     let failed = |error: &dyn fmt::Display| FileError(format!("{}: {error}", path.display()));
     let decoded = image::open(path).map_err(|error| failed(&error))?;
     let (width, height) = (decoded.width(), decoded.height());
     match decoded {
-        DynamicImage::ImageLuma8(buffer) => Image::new(width, height, 1, buffer.into_raw()),
-        DynamicImage::ImageLumaA8(buffer) => Image::new(width, height, 2, buffer.into_raw()),
-        DynamicImage::ImageRgb8(buffer) => Image::new(width, height, 3, buffer.into_raw()),
-        DynamicImage::ImageRgba8(buffer) => Image::new(width, height, 4, buffer.into_raw()),
-        DynamicImage::ImageLuma16(buffer) => Image::new(width, height, 1, buffer.into_raw()),
-        DynamicImage::ImageLumaA16(buffer) => Image::new(width, height, 2, buffer.into_raw()),
-        DynamicImage::ImageRgb16(buffer) => Image::new(width, height, 3, buffer.into_raw()),
-        DynamicImage::ImageRgba16(buffer) => Image::new(width, height, 4, buffer.into_raw()),
-        DynamicImage::ImageRgb32F(buffer) => Image::new(width, height, 3, buffer.into_raw()),
-        DynamicImage::ImageRgba32F(buffer) => Image::new(width, height, 4, buffer.into_raw()),
-        other => Image::new(width, height, 4, other.into_rgba8().into_raw()),
+        DynamicImage::ImageLuma8(buffer) => Mat::new(width, height, 1, buffer.into_raw()),
+        DynamicImage::ImageLumaA8(buffer) => Mat::new(width, height, 2, buffer.into_raw()),
+        DynamicImage::ImageRgb8(buffer) => Mat::new(width, height, 3, buffer.into_raw()),
+        DynamicImage::ImageRgba8(buffer) => Mat::new(width, height, 4, buffer.into_raw()),
+        DynamicImage::ImageLuma16(buffer) => Mat::new(width, height, 1, buffer.into_raw()),
+        DynamicImage::ImageLumaA16(buffer) => Mat::new(width, height, 2, buffer.into_raw()),
+        DynamicImage::ImageRgb16(buffer) => Mat::new(width, height, 3, buffer.into_raw()),
+        DynamicImage::ImageRgba16(buffer) => Mat::new(width, height, 4, buffer.into_raw()),
+        DynamicImage::ImageRgb32F(buffer) => Mat::new(width, height, 3, buffer.into_raw()),
+        DynamicImage::ImageRgba32F(buffer) => Mat::new(width, height, 4, buffer.into_raw()),
+        other => Mat::new(width, height, 4, other.into_rgba8().into_raw()),
     }
     .map_err(|error| failed(&error))
 }
@@ -61,7 +61,7 @@ pub fn open(path: impl AsRef<Path>) -> Result<Image, FileError> {
 ///
 /// The encoded layout is described in the [module documentation](self). Fails with [`FileError`]
 /// when the file cannot be created or written.
-pub fn save_png(image: &Image, path: impl AsRef<Path>) -> Result<(), FileError> {
+pub fn save_png(image: &Mat, path: impl AsRef<Path>) -> Result<(), FileError> {
     let path = path.as_ref();
     encode(image)
         .save_with_format(path, ImageFormat::Png)
@@ -73,7 +73,7 @@ pub fn save_png(image: &Image, path: impl AsRef<Path>) -> Result<(), FileError> 
 /// PNG keeps all supported channel layouts and depths. JPEG writes lossily as 8-bit RGB, as
 /// required by the format. Other formats use the enabled `image` crate encoder. Fails for missing
 /// or unsupported extensions and when the file cannot be written.
-pub fn save(image: &Image, path: impl AsRef<Path>) -> Result<(), FileError> {
+pub fn save(image: &Mat, path: impl AsRef<Path>) -> Result<(), FileError> {
     let path = path.as_ref();
     let format = path
         .extension()
@@ -95,17 +95,17 @@ pub fn save(image: &Image, path: impl AsRef<Path>) -> Result<(), FileError> {
         .map_err(|error| FileError(format!("{}: {error}", path.display())))
 }
 
-fn encode(image: &Image) -> DynamicImage {
+fn encode(image: &Mat) -> DynamicImage {
     let (width, height) = (image.width(), image.height());
     match (image, image.channels()) {
-        (Image::U8(buf), 1) => DynamicImage::ImageLuma8(buffer(width, height, buf.as_slice())),
-        (Image::U8(buf), 2) => DynamicImage::ImageLumaA8(buffer(width, height, buf.as_slice())),
-        (Image::U8(buf), 3) => DynamicImage::ImageRgb8(buffer(width, height, buf.as_slice())),
-        (Image::U8(buf), 4) => DynamicImage::ImageRgba8(buffer(width, height, buf.as_slice())),
-        (Image::U16(buf), 1) => DynamicImage::ImageLuma16(buffer(width, height, buf.as_slice())),
-        (Image::U16(buf), 2) => DynamicImage::ImageLumaA16(buffer(width, height, buf.as_slice())),
-        (Image::U16(buf), 3) => DynamicImage::ImageRgb16(buffer(width, height, buf.as_slice())),
-        (Image::U16(buf), 4) => DynamicImage::ImageRgba16(buffer(width, height, buf.as_slice())),
+        (Mat::U8(buf), 1) => DynamicImage::ImageLuma8(buffer(width, height, buf.as_slice())),
+        (Mat::U8(buf), 2) => DynamicImage::ImageLumaA8(buffer(width, height, buf.as_slice())),
+        (Mat::U8(buf), 3) => DynamicImage::ImageRgb8(buffer(width, height, buf.as_slice())),
+        (Mat::U8(buf), 4) => DynamicImage::ImageRgba8(buffer(width, height, buf.as_slice())),
+        (Mat::U16(buf), 1) => DynamicImage::ImageLuma16(buffer(width, height, buf.as_slice())),
+        (Mat::U16(buf), 2) => DynamicImage::ImageLumaA16(buffer(width, height, buf.as_slice())),
+        (Mat::U16(buf), 3) => DynamicImage::ImageRgb16(buffer(width, height, buf.as_slice())),
+        (Mat::U16(buf), 4) => DynamicImage::ImageRgba16(buffer(width, height, buf.as_slice())),
         _ => DynamicImage::ImageRgba8(buffer(
             width,
             height,
@@ -126,13 +126,13 @@ fn buffer<P: Pixel>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::image::SampleType;
+    use crate::mat::SampleType;
     use crate::testing::TempDir;
 
     #[test]
     fn a_round_trip_keeps_depth_channels_and_samples() {
         let dir = TempDir::new("io");
-        let image = Image::new(
+        let image = Mat::new(
             2,
             2,
             3,
@@ -149,7 +149,7 @@ mod tests {
     #[test]
     fn sixteen_bit_grayscale_keeps_its_samples() {
         let dir = TempDir::new("io16");
-        let image = Image::new(2, 1, 1, vec![0u16, 40_000]).unwrap();
+        let image = Mat::new(2, 1, 1, vec![0u16, 40_000]).unwrap();
 
         save_png(&image, dir.path("g.png")).unwrap();
         let decoded = open(dir.path("g.png")).unwrap();
@@ -162,7 +162,7 @@ mod tests {
     #[test]
     fn other_sample_types_are_written_as_rgba8_over_their_full_range() {
         let dir = TempDir::new("iofloat");
-        let image = Image::new(2, 1, 1, vec![0.0f32, 1.0]).unwrap();
+        let image = Mat::new(2, 1, 1, vec![0.0f32, 1.0]).unwrap();
 
         save_png(&image, dir.path("f.png")).unwrap();
         let decoded = open(dir.path("f.png")).unwrap();
@@ -177,7 +177,7 @@ mod tests {
     #[test]
     fn a_path_that_cannot_be_written_fails_and_names_it() {
         let dir = TempDir::new("iofail");
-        let image = Image::new(1, 1, 1, vec![0u8]).unwrap();
+        let image = Mat::new(1, 1, 1, vec![0u8]).unwrap();
 
         let error = save_png(&image, dir.path("missing/a.png")).unwrap_err();
 
@@ -187,7 +187,7 @@ mod tests {
     #[test]
     fn save_selects_an_enabled_format_from_the_extension() {
         let dir = TempDir::new("save-formats");
-        let image = Image::new(2, 1, 3, vec![0u8, 0, 0, 255, 255, 255]).unwrap();
+        let image = Mat::new(2, 1, 3, vec![0u8, 0, 0, 255, 255, 255]).unwrap();
 
         save(&image, dir.path("image.PNG")).unwrap();
         let png = open(dir.path("image.PNG")).unwrap();

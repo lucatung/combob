@@ -4,8 +4,8 @@
 //! platform application and external hosts can share it. [`vision2d`] and [`vision3d`] are also
 //! re-exported at the crate root for convenience.
 
-pub mod image;
 pub mod io;
+pub mod mat;
 pub mod preview;
 pub mod source;
 pub mod vision2d;
@@ -25,11 +25,11 @@ mod testing;
 #[cfg(test)]
 mod tests {
     use crate::filters::{gaussian, median};
-    use crate::image::{Image, SampleType};
+    use crate::mat::{Mat, SampleType};
 
     #[test]
     fn an_image_survives_a_filter_pipeline() {
-        let mut image = Image::zeros(8, 8, 3, SampleType::U16).unwrap();
+        let mut image = Mat::zeros(8, 8, 3, SampleType::U16).unwrap();
         for y in 2..6 {
             for x in 2..6 {
                 image.set(x, y, 1, 40_000.0);

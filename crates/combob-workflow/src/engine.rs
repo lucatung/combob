@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use combob_vision::image::Image;
+use combob_vision::mat::Mat;
 use combob_vision::preview::{self, Rgba};
 use combob_vision::source::ImageSource;
 
@@ -84,7 +84,7 @@ impl NodeReport {
     }
 
     /// Returns the first active image output produced by this node, if any.
-    pub fn image(&self) -> Option<&Arc<Image>> {
+    pub fn image(&self) -> Option<&Arc<Mat>> {
         self.outputs
             .iter()
             .enumerate()
@@ -1480,7 +1480,7 @@ mod tests {
             std::env::temp_dir().join(format!("combobee-engine-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join("one.png");
-        let image = Image::new(4, 4, 3, vec![0u8; 48]).unwrap();
+        let image = Mat::new(4, 4, 3, vec![0u8; 48]).unwrap();
         io::save_png(&image, &path).unwrap();
         let mut workflow = Workflow::new();
         let file = workflow.add_node("source.file", [0.0, 0.0]).unwrap();
@@ -1600,7 +1600,7 @@ mod tests {
             std::env::temp_dir().join(format!("combobee-engine-live-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join("one.png");
-        let image = Image::new(4, 4, 3, vec![0u8; 48]).unwrap();
+        let image = Mat::new(4, 4, 3, vec![0u8; 48]).unwrap();
         io::save_png(&image, &path).unwrap();
         let mut workflow = Workflow::new();
         let file = workflow.add_node("source.file", [0.0, 0.0]).unwrap();

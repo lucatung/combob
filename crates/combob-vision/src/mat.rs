@@ -1,15 +1,15 @@
 //! Dense images: typed buffers, borrowed views, and an image whose sample type is chosen at
 //! runtime.
 //!
-//! - [`ImageBuf<T>`] owns pixels whose samples have the compile-time type `T`.
-//! - [`ImageView`] and [`ImageViewMut`] borrow a rectangle of pixels without copying it: a region
-//!   of an `ImageBuf`, or external memory such as a camera frame with padded rows.
-//! - [`Image`] holds an `ImageBuf` of any [`SampleType`]. Workflows pass it around, and
-//!   [`dispatch_image!`](crate::dispatch_image) runs generic code on the buffer inside.
+//! - [`MatBuf<T>`] owns pixels whose samples have the compile-time type `T`.
+//! - [`MatView`] and [`MatViewMut`] borrow a rectangle of pixels without copying it: a region
+//!   of a `MatBuf`, or external memory such as a camera frame with padded rows.
+//! - [`Mat`] holds a `MatBuf` of any [`SampleType`]. Workflows pass it around, and
+//!   [`dispatch_mat!`](crate::dispatch_mat) runs generic code on the buffer inside.
 //!
 //! Hot loops belong in code that is generic over [`Sample`] and works on slices, rows, or views,
-//! which compiles to plain typed loops. [`Image::get`], [`Image::set`], and
-//! [`Image::channel_planes`] convert through `f64`. They suit inspection, tests, and algorithms
+//! which compiles to plain typed loops. [`Mat::get`], [`Mat::set`], and
+//! [`Mat::channel_planes`] convert through `f64`. They suit inspection, tests, and algorithms
 //! that compute in `f64` anyway.
 //!
 //! # Layout
@@ -22,7 +22,7 @@
 //! # Extents
 //!
 //! The width, height, and channel count are at least 1, and `width * height * channels` fits in
-//! `usize`. Constructors fail with [`ImageError`] otherwise, so every buffer, view, and image
+//! `usize`. Constructors fail with [`MatError`] otherwise, so every buffer, view, and image
 //! upholds these rules.
 //!
 //! # Sample conversion
@@ -31,7 +31,7 @@
 //! zero, saturates at the type's bounds, and turns `NaN` into zero. Converting to `f32` or `f64`
 //! keeps the value, including infinities and `NaN`, and an `f64` beyond the range of `f32` becomes
 //! infinite. Every conversion in this module follows these rules, from [`Sample::from_f64`] to
-//! [`Image::convert`].
+//! [`Mat::convert`].
 
 use std::any::Any;
 use std::borrow::Cow;
@@ -39,7 +39,7 @@ use std::error::Error;
 use std::fmt;
 use std::ops::Range;
 
-use crate::dispatch_image;
+use crate::dispatch_mat;
 
 /// The numeric type of an image's samples.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -112,7 +112,7 @@ impl fmt::Display for SampleType {
 
 /// A numeric type that images store: one of the eight [`SampleType`]s.
 ///
-/// The trait is sealed, so the set of sample types stays fixed and [`Image`] can hold each of them.
+/// The trait is sealed, so the set of sample types stays fixed and [`Mat`] can hold each of them.
 pub trait Sample:
     Copy + Default + PartialEq + PartialOrd + fmt::Debug + Send + Sync + 'static + sealed::Sealed
 {
@@ -128,27 +128,22 @@ pub trait Sample:
 /// An owned image whose samples have the type `T`, packed as described in the
 /// [module documentation](self#layout).
 #[derive(Clone, Debug, PartialEq)]
-pub struct ImageBuf<T> {
+pub struct MatBuf<T> {
     layout: Layout,
     samples: Vec<T>,
 }
 
-impl<T: Sample> ImageBuf<T> {
+impl<T: Sample> MatBuf<T> {
     /// Takes `samples` as a `width × height` image with `channels` samples per pixel, without
     /// copying them.
     ///
-    /// Fails with [`ImageError::ZeroExtent`] or [`ImageError::TooLarge`] when the extents break the
-    /// [module rules](self#extents), and with [`ImageError::SampleCount`] when `samples` does not
+    /// Fails with [`MatError::ZeroExtent`] or [`MatError::TooLarge`] when the extents break the
+    /// [module rules](self#extents), and with [`MatError::SampleCount`] when `samples` does not
     /// hold exactly `width * height * channels` values.
-    pub fn new(
-        width: u32,
-        height: u32,
-        channels: u32,
-        samples: Vec<T>,
-    ) -> Result<Self, ImageError> {
+    pub fn new(width: u32, height: u32, channels: u32, samples: Vec<T>) -> Result<Self, MatError> {
         let layout = Layout::packed(width, height, channels)?;
         if samples.len() != layout.span() {
-            return Err(ImageError::SampleCount {
+            return Err(MatError::SampleCount {
                 expected: layout.span(),
                 actual: samples.len(),
             });
@@ -159,7 +154,7 @@ impl<T: Sample> ImageBuf<T> {
     /// Creates an image with every sample set to `value`.
     ///
     /// Fails like [`new`](Self::new) when the extents are invalid.
-    pub fn filled(width: u32, height: u32, channels: u32, value: T) -> Result<Self, ImageError> {
+    pub fn filled(width: u32, height: u32, channels: u32, value: T) -> Result<Self, MatError> {
         let layout = Layout::packed(width, height, channels)?;
         Ok(Self {
             layout,
@@ -228,15 +223,15 @@ impl<T: Sample> ImageBuf<T> {
         &mut self.samples[range]
     }
 
-    pub fn view(&self) -> ImageView<'_, T> {
-        ImageView {
+    pub fn view(&self) -> MatView<'_, T> {
+        MatView {
             layout: self.layout,
             samples: &self.samples,
         }
     }
 
-    pub fn view_mut(&mut self) -> ImageViewMut<'_, T> {
-        ImageViewMut {
+    pub fn view_mut(&mut self) -> MatViewMut<'_, T> {
+        MatViewMut {
             layout: self.layout,
             samples: &mut self.samples,
         }
@@ -244,14 +239,8 @@ impl<T: Sample> ImageBuf<T> {
 
     /// Borrows the `width × height` region whose top-left pixel is `(x, y)`, without copying it.
     ///
-    /// Fails like [`ImageView::roi`].
-    pub fn roi(
-        &self,
-        x: u32,
-        y: u32,
-        width: u32,
-        height: u32,
-    ) -> Result<ImageView<'_, T>, ImageError> {
+    /// Fails like [`MatView::roi`].
+    pub fn roi(&self, x: u32, y: u32, width: u32, height: u32) -> Result<MatView<'_, T>, MatError> {
         self.view().roi(x, y, width, height)
     }
 
@@ -262,17 +251,17 @@ impl<T: Sample> ImageBuf<T> {
         y: u32,
         width: u32,
         height: u32,
-    ) -> Result<ImageViewMut<'_, T>, ImageError> {
+    ) -> Result<MatViewMut<'_, T>, MatError> {
         let (layout, range) = self.layout.region(x, y, width, height)?;
-        Ok(ImageViewMut {
+        Ok(MatViewMut {
             layout,
             samples: &mut self.samples[range],
         })
     }
 
     /// Applies `f` to every sample, producing an image with the same extents.
-    pub fn map<U: Sample>(&self, f: impl FnMut(T) -> U) -> ImageBuf<U> {
-        ImageBuf {
+    pub fn map<U: Sample>(&self, f: impl FnMut(T) -> U) -> MatBuf<U> {
+        MatBuf {
             layout: self.layout,
             samples: self.samples.iter().copied().map(f).collect(),
         }
@@ -281,8 +270,8 @@ impl<T: Sample> ImageBuf<T> {
     /// Returns the same pixels with samples of type `U`, converted as described in the
     /// [module documentation](self#sample-conversion). Copies the samples unchanged when `U` is
     /// `T`.
-    pub fn convert<U: Sample>(&self) -> ImageBuf<U> {
-        if let Some(same) = (self as &dyn Any).downcast_ref::<ImageBuf<U>>() {
+    pub fn convert<U: Sample>(&self) -> MatBuf<U> {
+        if let Some(same) = (self as &dyn Any).downcast_ref::<MatBuf<U>>() {
             return same.clone();
         }
         self.map(|value| U::from_f64(value.to_f64()))
@@ -294,18 +283,18 @@ impl<T: Sample> ImageBuf<T> {
 /// Its rows start [`stride`](Self::stride) samples apart, as described in the
 /// [module documentation](self#layout). A view is as cheap to copy as a slice.
 #[derive(Clone, Copy, Debug)]
-pub struct ImageView<'a, T> {
+pub struct MatView<'a, T> {
     layout: Layout,
     samples: &'a [T],
 }
 
-impl<'a, T: Sample> ImageView<'a, T> {
+impl<'a, T: Sample> MatView<'a, T> {
     /// Borrows `samples` as a `width × height` image with `channels` samples per pixel, whose rows
     /// start `stride` samples apart.
     ///
-    /// Fails with [`ImageError::ZeroExtent`] or [`ImageError::TooLarge`] when the extents break the
-    /// [module rules](self#extents), with [`ImageError::Stride`] when `stride` is less than
-    /// `width * channels`, and with [`ImageError::SampleCount`] when `samples` is shorter than the
+    /// Fails with [`MatError::ZeroExtent`] or [`MatError::TooLarge`] when the extents break the
+    /// [module rules](self#extents), with [`MatError::Stride`] when `stride` is less than
+    /// `width * channels`, and with [`MatError::SampleCount`] when `samples` is shorter than the
     /// `(height - 1) * stride + width * channels` values the view reaches. Samples after the last
     /// row are ignored.
     pub fn new(
@@ -314,7 +303,7 @@ impl<'a, T: Sample> ImageView<'a, T> {
         channels: u32,
         stride: usize,
         samples: &'a [T],
-    ) -> Result<Self, ImageError> {
+    ) -> Result<Self, MatError> {
         let layout = Layout::strided(width, height, channels, stride)?;
         let span = checked_span(layout, samples.len())?;
         Ok(Self {
@@ -368,30 +357,24 @@ impl<'a, T: Sample> ImageView<'a, T> {
     /// Borrows the `width × height` region whose top-left pixel is `(x, y)` in this view's
     /// coordinates.
     ///
-    /// Fails with [`ImageError::ZeroExtent`] when `width` or `height` is zero, and with
-    /// [`ImageError::OutOfBounds`] when the region extends past the right or bottom edge.
-    pub fn roi(
-        &self,
-        x: u32,
-        y: u32,
-        width: u32,
-        height: u32,
-    ) -> Result<ImageView<'a, T>, ImageError> {
+    /// Fails with [`MatError::ZeroExtent`] when `width` or `height` is zero, and with
+    /// [`MatError::OutOfBounds`] when the region extends past the right or bottom edge.
+    pub fn roi(&self, x: u32, y: u32, width: u32, height: u32) -> Result<MatView<'a, T>, MatError> {
         let (layout, range) = self.layout.region(x, y, width, height)?;
-        Ok(ImageView {
+        Ok(MatView {
             layout,
             samples: &self.samples[range],
         })
     }
 
     /// Copies the pixels into a packed buffer.
-    pub fn to_buf(&self) -> ImageBuf<T> {
+    pub fn to_buf(&self) -> MatBuf<T> {
         let row_len = self.layout.row_len();
         let mut samples = Vec::with_capacity(self.layout.height as usize * row_len);
         for row in self.rows() {
             samples.extend_from_slice(row);
         }
-        ImageBuf {
+        MatBuf {
             layout: Layout {
                 stride: row_len,
                 ..self.layout
@@ -402,22 +385,22 @@ impl<'a, T: Sample> ImageView<'a, T> {
 }
 
 /// A mutably borrowed rectangle of pixels whose samples have the type `T`, laid out like an
-/// [`ImageView`].
+/// [`MatView`].
 #[derive(Debug)]
-pub struct ImageViewMut<'a, T> {
+pub struct MatViewMut<'a, T> {
     layout: Layout,
     samples: &'a mut [T],
 }
 
-impl<'a, T: Sample> ImageViewMut<'a, T> {
-    /// Mutably borrows `samples` like [`ImageView::new`], and fails under the same conditions.
+impl<'a, T: Sample> MatViewMut<'a, T> {
+    /// Mutably borrows `samples` like [`MatView::new`], and fails under the same conditions.
     pub fn new(
         width: u32,
         height: u32,
         channels: u32,
         stride: usize,
         samples: &'a mut [T],
-    ) -> Result<Self, ImageError> {
+    ) -> Result<Self, MatError> {
         let layout = Layout::strided(width, height, channels, stride)?;
         let span = checked_span(layout, samples.len())?;
         Ok(Self {
@@ -444,8 +427,8 @@ impl<'a, T: Sample> ImageViewMut<'a, T> {
         self.layout.stride
     }
 
-    pub fn as_view(&self) -> ImageView<'_, T> {
-        ImageView {
+    pub fn as_view(&self) -> MatView<'_, T> {
+        MatView {
             layout: self.layout,
             samples: self.samples,
         }
@@ -473,16 +456,16 @@ impl<'a, T: Sample> ImageViewMut<'a, T> {
         &mut self.samples[range]
     }
 
-    /// Mutably borrows a region, and fails like [`ImageView::roi`].
+    /// Mutably borrows a region, and fails like [`MatView::roi`].
     pub fn roi_mut(
         &mut self,
         x: u32,
         y: u32,
         width: u32,
         height: u32,
-    ) -> Result<ImageViewMut<'_, T>, ImageError> {
+    ) -> Result<MatViewMut<'_, T>, MatError> {
         let (layout, range) = self.layout.region(x, y, width, height)?;
-        Ok(ImageViewMut {
+        Ok(MatViewMut {
             layout,
             samples: &mut self.samples[range],
         })
@@ -498,7 +481,7 @@ impl<'a, T: Sample> ImageViewMut<'a, T> {
     /// Copies the pixels of `source` into this view.
     ///
     /// Panics when the two differ in width, height, or channel count.
-    pub fn copy_from(&mut self, source: ImageView<'_, T>) {
+    pub fn copy_from(&mut self, source: MatView<'_, T>) {
         let (target, from) = (self.layout, source.layout);
         assert!(
             (target.width, target.height, target.channels)
@@ -517,46 +500,46 @@ impl<'a, T: Sample> ImageViewMut<'a, T> {
     }
 }
 
-/// An image whose sample type is chosen at runtime: an [`ImageBuf`] of one of the eight
+/// An image whose sample type is chosen at runtime: a [`MatBuf`] of one of the eight
 /// [`SampleType`]s.
 ///
-/// Match on the variants, or use [`dispatch_image!`](crate::dispatch_image), to reach the typed
+/// Match on the variants, or use [`dispatch_mat!`](crate::dispatch_mat), to reach the typed
 /// buffer.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Image {
-    U8(ImageBuf<u8>),
-    U16(ImageBuf<u16>),
-    U32(ImageBuf<u32>),
-    I8(ImageBuf<i8>),
-    I16(ImageBuf<i16>),
-    I32(ImageBuf<i32>),
-    F32(ImageBuf<f32>),
-    F64(ImageBuf<f64>),
+pub enum Mat {
+    U8(MatBuf<u8>),
+    U16(MatBuf<u16>),
+    U32(MatBuf<u32>),
+    I8(MatBuf<i8>),
+    I16(MatBuf<i16>),
+    I32(MatBuf<i32>),
+    F32(MatBuf<f32>),
+    F64(MatBuf<f64>),
 }
 
-impl Image {
-    /// Takes `samples` like [`ImageBuf::new`], with the sample type given by `T`, and fails under
+impl Mat {
+    /// Takes `samples` like [`MatBuf::new`], with the sample type given by `T`, and fails under
     /// the same conditions.
     pub fn new<T: Sample>(
         width: u32,
         height: u32,
         channels: u32,
         samples: Vec<T>,
-    ) -> Result<Self, ImageError> {
-        ImageBuf::new(width, height, channels, samples).map(Self::from)
+    ) -> Result<Self, MatError> {
+        MatBuf::new(width, height, channels, samples).map(Self::from)
     }
 
     /// Creates an image filled with zeros.
     ///
-    /// Fails like [`ImageBuf::new`] when the extents are invalid.
+    /// Fails like [`MatBuf::new`] when the extents are invalid.
     pub fn zeros(
         width: u32,
         height: u32,
         channels: u32,
         sample_type: SampleType,
-    ) -> Result<Self, ImageError> {
+    ) -> Result<Self, MatError> {
         with_sample_type!(sample_type, T => {
-            ImageBuf::<T>::filled(width, height, channels, T::default()).map(Self::from)
+            MatBuf::<T>::filled(width, height, channels, T::default()).map(Self::from)
         })
     }
 
@@ -564,20 +547,20 @@ impl Image {
     /// by row, converted to `sample_type` as described in the
     /// [module documentation](self#sample-conversion).
     ///
-    /// Fails with [`ImageError::ZeroExtent`] when `planes` is empty or an extent is zero, with
-    /// [`ImageError::TooLarge`] when the extents overflow, and with [`ImageError::SampleCount`]
+    /// Fails with [`MatError::ZeroExtent`] when `planes` is empty or an extent is zero, with
+    /// [`MatError::TooLarge`] when the extents overflow, and with [`MatError::SampleCount`]
     /// when a plane does not hold `width * height` values.
     pub fn from_channel_planes(
         width: u32,
         height: u32,
         sample_type: SampleType,
         planes: &[Vec<f64>],
-    ) -> Result<Self, ImageError> {
-        let channels = u32::try_from(planes.len()).map_err(|_| ImageError::TooLarge)?;
+    ) -> Result<Self, MatError> {
+        let channels = u32::try_from(planes.len()).map_err(|_| MatError::TooLarge)?;
         let layout = Layout::packed(width, height, channels)?;
         let pixels = width as usize * height as usize;
         if let Some(plane) = planes.iter().find(|plane| plane.len() != pixels) {
-            return Err(ImageError::SampleCount {
+            return Err(MatError::SampleCount {
                 expected: pixels,
                 actual: plane.len(),
             });
@@ -590,30 +573,30 @@ impl Image {
                     *sample = T::from_f64(value);
                 }
             }
-            Self::from(ImageBuf { layout, samples })
+            Self::from(MatBuf { layout, samples })
         }))
     }
 
     pub fn width(&self) -> u32 {
-        dispatch_image!(self, buf => buf.width())
+        dispatch_mat!(self, buf => buf.width())
     }
 
     pub fn height(&self) -> u32 {
-        dispatch_image!(self, buf => buf.height())
+        dispatch_mat!(self, buf => buf.height())
     }
 
     /// Number of samples per pixel.
     pub fn channels(&self) -> u32 {
-        dispatch_image!(self, buf => buf.channels())
+        dispatch_mat!(self, buf => buf.channels())
     }
 
     pub fn sample_type(&self) -> SampleType {
-        dispatch_image!(self, _buf: T => T::TYPE)
+        dispatch_mat!(self, _buf: T => T::TYPE)
     }
 
     /// The smallest and largest finite samples in the image, or `None` when none are finite.
     pub fn finite_sample_range(&self) -> Option<(f64, f64)> {
-        dispatch_image!(self, buf => {
+        dispatch_mat!(self, buf => {
             buf
                 .as_slice()
                 .iter()
@@ -627,38 +610,38 @@ impl Image {
     }
 
     /// The typed buffer, or `None` when the image stores samples of another type.
-    pub fn as_buf<T: Sample>(&self) -> Option<&ImageBuf<T>> {
+    pub fn as_buf<T: Sample>(&self) -> Option<&MatBuf<T>> {
         T::buf_of(self)
     }
 
     /// The typed buffer, or `None` when the image stores samples of another type.
-    pub fn as_buf_mut<T: Sample>(&mut self) -> Option<&mut ImageBuf<T>> {
+    pub fn as_buf_mut<T: Sample>(&mut self) -> Option<&mut MatBuf<T>> {
         T::buf_of_mut(self)
     }
 
     /// The typed buffer, or the image itself as the error when it stores samples of another type.
-    pub fn into_buf<T: Sample>(self) -> Result<ImageBuf<T>, Self> {
+    pub fn into_buf<T: Sample>(self) -> Result<MatBuf<T>, Self> {
         T::take_buf(self)
     }
 
     /// All samples, row by row, or `None` when the image stores samples of another type.
     pub fn as_slice<T: Sample>(&self) -> Option<&[T]> {
-        self.as_buf().map(ImageBuf::as_slice)
+        self.as_buf().map(MatBuf::as_slice)
     }
 
     /// The pixels as a buffer of `T`: borrowed when the image already stores `T`, and converted as
     /// described in the [module documentation](self#sample-conversion) otherwise.
-    pub fn to_buf<T: Sample>(&self) -> Cow<'_, ImageBuf<T>> {
+    pub fn to_buf<T: Sample>(&self) -> Cow<'_, MatBuf<T>> {
         match self.as_buf() {
             Some(buf) => Cow::Borrowed(buf),
-            None => Cow::Owned(dispatch_image!(self, buf => buf.convert())),
+            None => Cow::Owned(dispatch_mat!(self, buf => buf.convert())),
         }
     }
 
     /// Returns the same pixels in another sample type, converted as described in the
     /// [module documentation](self#sample-conversion).
     pub fn convert(&self, sample_type: SampleType) -> Self {
-        dispatch_image!(self, buf => {
+        dispatch_mat!(self, buf => {
             with_sample_type!(sample_type, U => Self::from(buf.convert::<U>()))
         })
     }
@@ -668,7 +651,7 @@ impl Image {
     /// Each call dispatches on the sample type, so loops over many pixels are faster on the typed
     /// buffer. Panics when `x`, `y`, or `channel` is out of range.
     pub fn get(&self, x: u32, y: u32, channel: u32) -> f64 {
-        dispatch_image!(self, buf => buf.samples[buf.layout.sample(x, y, channel)].to_f64())
+        dispatch_mat!(self, buf => buf.samples[buf.layout.sample(x, y, channel)].to_f64())
     }
 
     /// Writes one sample from `f64`, converted as described in the
@@ -677,7 +660,7 @@ impl Image {
     /// Each call dispatches on the sample type, so loops over many pixels are faster on the typed
     /// buffer. Panics when `x`, `y`, or `channel` is out of range.
     pub fn set(&mut self, x: u32, y: u32, channel: u32, value: f64) {
-        dispatch_image!(self, buf: T => {
+        dispatch_mat!(self, buf: T => {
             let index = buf.layout.sample(x, y, channel);
             buf.samples[index] = T::from_f64(value);
         })
@@ -685,7 +668,7 @@ impl Image {
 
     /// Copies each channel into its own `f64` plane of `width * height` values, row by row.
     pub fn channel_planes(&self) -> Vec<Vec<f64>> {
-        dispatch_image!(self, buf => {
+        dispatch_mat!(self, buf => {
             let channels = buf.channels() as usize;
             (0..channels)
                 .map(|channel| {
@@ -708,63 +691,63 @@ impl Image {
     }
 }
 
-impl<T: Sample> From<ImageBuf<T>> for Image {
-    fn from(buf: ImageBuf<T>) -> Self {
-        T::into_image(buf)
+impl<T: Sample> From<MatBuf<T>> for Mat {
+    fn from(buf: MatBuf<T>) -> Self {
+        T::into_mat(buf)
     }
 }
 
-/// Runs generic code on the typed buffer inside an [`Image`](crate::image::Image).
+/// Runs generic code on the typed buffer inside a [`Mat`](crate::mat::Mat).
 ///
-/// `dispatch_image!(image, buf => body)` matches `image` against every variant and evaluates
-/// `body` with `buf` bound to the [`ImageBuf`](crate::image::ImageBuf) inside, so `body` compiles
-/// once per sample type and runs as a typed loop. Pass `&Image`, `&mut Image`, or `Image` to bind
+/// `dispatch_mat!(image, buf => body)` matches `image` against every variant and evaluates
+/// `body` with `buf` bound to the [`MatBuf`](crate::mat::MatBuf) inside, so `body` compiles
+/// once per sample type and runs as a typed loop. Pass `&Mat`, `&mut Mat`, or `Mat` to bind
 /// a shared reference, a mutable reference, or the buffer itself. Write `buf: T` instead of `buf`
 /// to also name the sample type `T` inside `body`.
 ///
 /// ```
-/// use combob_vision::dispatch_image;
-/// use combob_vision::image::{Image, Sample};
+/// use combob_vision::dispatch_mat;
+/// use combob_vision::mat::{Mat, Sample};
 ///
-/// let image = Image::new(2, 1, 1, vec![10u8, 200]).unwrap();
-/// let inverted: Image = dispatch_image!(&image, buf: T => {
+/// let image = Mat::new(2, 1, 1, vec![10u8, 200]).unwrap();
+/// let inverted: Mat = dispatch_mat!(&image, buf: T => {
 ///     buf.map(|value| T::from_f64(255.0 - value.to_f64())).into()
 /// });
 /// assert_eq!(inverted.as_slice::<u8>(), Some(&[245, 55][..]));
 /// ```
 #[macro_export]
-macro_rules! dispatch_image {
+macro_rules! dispatch_mat {
     ($image:expr, $buf:ident : $T:ident => $body:expr) => {
         match $image {
-            $crate::image::Image::U8($buf) => {
+            $crate::mat::Mat::U8($buf) => {
                 type $T = u8;
                 $body
             }
-            $crate::image::Image::U16($buf) => {
+            $crate::mat::Mat::U16($buf) => {
                 type $T = u16;
                 $body
             }
-            $crate::image::Image::U32($buf) => {
+            $crate::mat::Mat::U32($buf) => {
                 type $T = u32;
                 $body
             }
-            $crate::image::Image::I8($buf) => {
+            $crate::mat::Mat::I8($buf) => {
                 type $T = i8;
                 $body
             }
-            $crate::image::Image::I16($buf) => {
+            $crate::mat::Mat::I16($buf) => {
                 type $T = i16;
                 $body
             }
-            $crate::image::Image::I32($buf) => {
+            $crate::mat::Mat::I32($buf) => {
                 type $T = i32;
                 $body
             }
-            $crate::image::Image::F32($buf) => {
+            $crate::mat::Mat::F32($buf) => {
                 type $T = f32;
                 $body
             }
-            $crate::image::Image::F64($buf) => {
+            $crate::mat::Mat::F64($buf) => {
                 type $T = f64;
                 $body
             }
@@ -772,21 +755,21 @@ macro_rules! dispatch_image {
     };
     ($image:expr, $buf:ident => $body:expr) => {
         match $image {
-            $crate::image::Image::U8($buf) => $body,
-            $crate::image::Image::U16($buf) => $body,
-            $crate::image::Image::U32($buf) => $body,
-            $crate::image::Image::I8($buf) => $body,
-            $crate::image::Image::I16($buf) => $body,
-            $crate::image::Image::I32($buf) => $body,
-            $crate::image::Image::F32($buf) => $body,
-            $crate::image::Image::F64($buf) => $body,
+            $crate::mat::Mat::U8($buf) => $body,
+            $crate::mat::Mat::U16($buf) => $body,
+            $crate::mat::Mat::U32($buf) => $body,
+            $crate::mat::Mat::I8($buf) => $body,
+            $crate::mat::Mat::I16($buf) => $body,
+            $crate::mat::Mat::I32($buf) => $body,
+            $crate::mat::Mat::F32($buf) => $body,
+            $crate::mat::Mat::F64($buf) => $body,
         }
     };
 }
 
 /// Why an image or view could not be created.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ImageError {
+pub enum MatError {
     /// The width, height, or channel count is zero.
     ZeroExtent,
     /// A buffer or channel plane does not hold exactly `expected` samples, or a view's slice is
@@ -800,7 +783,7 @@ pub enum ImageError {
     TooLarge,
 }
 
-impl fmt::Display for ImageError {
+impl fmt::Display for MatError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ZeroExtent => {
@@ -821,7 +804,7 @@ impl fmt::Display for ImageError {
     }
 }
 
-impl Error for ImageError {}
+impl Error for MatError {}
 
 /// Where the samples of a buffer or view sit in its slice. The slice starts with the first sample
 /// of the first row and ends with the last sample of the last row, so it holds exactly
@@ -835,27 +818,27 @@ struct Layout {
 }
 
 impl Layout {
-    fn packed(width: u32, height: u32, channels: u32) -> Result<Self, ImageError> {
+    fn packed(width: u32, height: u32, channels: u32) -> Result<Self, MatError> {
         let row_len = (width as usize)
             .checked_mul(channels as usize)
-            .ok_or(ImageError::TooLarge)?;
+            .ok_or(MatError::TooLarge)?;
         Self::strided(width, height, channels, row_len)
     }
 
-    fn strided(width: u32, height: u32, channels: u32, stride: usize) -> Result<Self, ImageError> {
+    fn strided(width: u32, height: u32, channels: u32, stride: usize) -> Result<Self, MatError> {
         if width == 0 || height == 0 || channels == 0 {
-            return Err(ImageError::ZeroExtent);
+            return Err(MatError::ZeroExtent);
         }
         let row_len = (width as usize)
             .checked_mul(channels as usize)
-            .ok_or(ImageError::TooLarge)?;
+            .ok_or(MatError::TooLarge)?;
         if stride < row_len {
-            return Err(ImageError::Stride { stride, row_len });
+            return Err(MatError::Stride { stride, row_len });
         }
         (height as usize - 1)
             .checked_mul(stride)
             .and_then(|start| start.checked_add(row_len))
-            .ok_or(ImageError::TooLarge)?;
+            .ok_or(MatError::TooLarge)?;
         Ok(Self {
             width,
             height,
@@ -909,15 +892,15 @@ impl Layout {
         y: u32,
         width: u32,
         height: u32,
-    ) -> Result<(Self, Range<usize>), ImageError> {
+    ) -> Result<(Self, Range<usize>), MatError> {
         if width == 0 || height == 0 {
-            return Err(ImageError::ZeroExtent);
+            return Err(MatError::ZeroExtent);
         }
         let past = |start: u32, extent: u32, limit: u32| {
             start.checked_add(extent).is_none_or(|end| end > limit)
         };
         if past(x, width, self.width) || past(y, height, self.height) {
-            return Err(ImageError::OutOfBounds);
+            return Err(MatError::OutOfBounds);
         }
         let layout = Self {
             width,
@@ -930,10 +913,10 @@ impl Layout {
     }
 }
 
-fn checked_span(layout: Layout, available: usize) -> Result<usize, ImageError> {
+fn checked_span(layout: Layout, available: usize) -> Result<usize, MatError> {
     let span = layout.span();
     if available < span {
-        return Err(ImageError::SampleCount {
+        return Err(MatError::SampleCount {
             expected: span,
             actual: available,
         });
@@ -983,14 +966,14 @@ macro_rules! with_sample_type {
 use with_sample_type;
 
 mod sealed {
-    use super::{Image, ImageBuf};
+    use super::{Mat, MatBuf};
 
-    /// Links each sample type to its [`Image`] variant, out of reach of other crates.
+    /// Links each sample type to its [`Mat`] variant, out of reach of other crates.
     pub trait Sealed: Sized {
-        fn into_image(buf: ImageBuf<Self>) -> Image;
-        fn buf_of(image: &Image) -> Option<&ImageBuf<Self>>;
-        fn buf_of_mut(image: &mut Image) -> Option<&mut ImageBuf<Self>>;
-        fn take_buf(image: Image) -> Result<ImageBuf<Self>, Image>;
+        fn into_mat(buf: MatBuf<Self>) -> Mat;
+        fn buf_of(image: &Mat) -> Option<&MatBuf<Self>>;
+        fn buf_of_mut(image: &mut Mat) -> Option<&mut MatBuf<Self>>;
+        fn take_buf(image: Mat) -> Result<MatBuf<Self>, Mat>;
     }
 }
 
@@ -1029,27 +1012,27 @@ macro_rules! impl_sample {
         }
 
         impl sealed::Sealed for $type {
-            fn into_image(buf: ImageBuf<Self>) -> Image {
-                Image::$variant(buf)
+            fn into_mat(buf: MatBuf<Self>) -> Mat {
+                Mat::$variant(buf)
             }
 
-            fn buf_of(image: &Image) -> Option<&ImageBuf<Self>> {
+            fn buf_of(image: &Mat) -> Option<&MatBuf<Self>> {
                 match image {
-                    Image::$variant(buf) => Some(buf),
+                    Mat::$variant(buf) => Some(buf),
                     _ => None,
                 }
             }
 
-            fn buf_of_mut(image: &mut Image) -> Option<&mut ImageBuf<Self>> {
+            fn buf_of_mut(image: &mut Mat) -> Option<&mut MatBuf<Self>> {
                 match image {
-                    Image::$variant(buf) => Some(buf),
+                    Mat::$variant(buf) => Some(buf),
                     _ => None,
                 }
             }
 
-            fn take_buf(image: Image) -> Result<ImageBuf<Self>, Image> {
+            fn take_buf(image: Mat) -> Result<MatBuf<Self>, Mat> {
                 match image {
-                    Image::$variant(buf) => Ok(buf),
+                    Mat::$variant(buf) => Ok(buf),
                     other => Err(other),
                 }
             }
@@ -1076,18 +1059,18 @@ mod tests {
 
     #[test]
     fn constructs_images_of_every_sample_type() {
-        let image = Image::new(2, 3, 4, vec![0u8; 24]).unwrap();
+        let image = Mat::new(2, 3, 4, vec![0u8; 24]).unwrap();
         assert_eq!((image.width(), image.height(), image.channels()), (2, 3, 4));
         assert_eq!(image.sample_type(), SampleType::U8);
 
         for sample_type in SampleType::ALL {
-            let zeros = Image::zeros(5, 7, 3, sample_type).unwrap();
+            let zeros = Mat::zeros(5, 7, 3, sample_type).unwrap();
             assert_eq!(zeros.sample_type(), sample_type);
             assert_eq!((zeros.width(), zeros.height(), zeros.channels()), (5, 7, 3));
             assert_eq!(zeros.get(4, 6, 2), 0.0);
         }
 
-        let float = Image::new(1, 1, 2, vec![1.5f32, -2.0]).unwrap();
+        let float = Mat::new(1, 1, 2, vec![1.5f32, -2.0]).unwrap();
         assert_eq!(float.as_slice::<f32>(), Some(&[1.5, -2.0][..]));
         assert_eq!(float.as_slice::<f64>(), None);
     }
@@ -1095,29 +1078,29 @@ mod tests {
     #[test]
     fn rejects_zero_extents_and_mismatched_buffers() {
         assert_eq!(
-            Image::new(0, 1, 1, Vec::<u8>::new()).unwrap_err(),
-            ImageError::ZeroExtent
+            Mat::new(0, 1, 1, Vec::<u8>::new()).unwrap_err(),
+            MatError::ZeroExtent
         );
         assert_eq!(
-            Image::zeros(1, 1, 0, SampleType::U8).unwrap_err(),
-            ImageError::ZeroExtent
+            Mat::zeros(1, 1, 0, SampleType::U8).unwrap_err(),
+            MatError::ZeroExtent
         );
         assert_eq!(
-            Image::new(2, 2, 3, vec![0u8; 11]).unwrap_err(),
-            ImageError::SampleCount {
+            Mat::new(2, 2, 3, vec![0u8; 11]).unwrap_err(),
+            MatError::SampleCount {
                 expected: 12,
                 actual: 11
             }
         );
         assert_eq!(
-            ImageBuf::filled(u32::MAX, u32::MAX, u32::MAX, 0u8).unwrap_err(),
-            ImageError::TooLarge
+            MatBuf::filled(u32::MAX, u32::MAX, u32::MAX, 0u8).unwrap_err(),
+            MatError::TooLarge
         );
     }
 
     #[test]
     fn reads_and_writes_samples_by_pixel_and_channel() {
-        let mut image = Image::zeros(2, 2, 3, SampleType::U16).unwrap();
+        let mut image = Mat::zeros(2, 2, 3, SampleType::U16).unwrap();
         image.set(1, 0, 2, 4095.0);
         image.set(0, 1, 0, 70000.0);
         image.set(1, 1, 1, -4.0);
@@ -1132,32 +1115,32 @@ mod tests {
 
     #[test]
     fn observes_finite_float_sample_ranges() {
-        let image = Image::new(3, 1, 1, vec![100.0f32, 750.0, f32::NAN]).unwrap();
+        let image = Mat::new(3, 1, 1, vec![100.0f32, 750.0, f32::NAN]).unwrap();
         assert_eq!(image.finite_sample_range(), Some((100.0, 750.0)));
 
-        let invalid = Image::new(1, 1, 1, vec![f64::INFINITY]).unwrap();
+        let invalid = Mat::new(1, 1, 1, vec![f64::INFINITY]).unwrap();
         assert_eq!(invalid.finite_sample_range(), None);
     }
 
     #[test]
     #[should_panic(expected = "channel 3 is outside an image with 3 channels")]
     fn reading_a_missing_channel_panics() {
-        Image::zeros(2, 2, 3, SampleType::U8).unwrap().get(0, 0, 3);
+        Mat::zeros(2, 2, 3, SampleType::U8).unwrap().get(0, 0, 3);
     }
 
     #[test]
     fn integer_samples_round_and_saturate() {
-        let mut image = Image::zeros(1, 3, 1, SampleType::U8).unwrap();
+        let mut image = Mat::zeros(1, 3, 1, SampleType::U8).unwrap();
         image.set(0, 0, 0, 12.5);
         image.set(0, 1, 0, 255.6);
         image.set(0, 2, 0, f64::NAN);
         assert_eq!(image.as_slice::<u8>().unwrap(), &[13, 255, 0]);
 
-        let mut wide = Image::zeros(1, 1, 1, SampleType::U32).unwrap();
+        let mut wide = Mat::zeros(1, 1, 1, SampleType::U32).unwrap();
         wide.set(0, 0, 0, 4_294_967_295.0);
         assert_eq!(wide.as_slice::<u32>().unwrap(), &[u32::MAX]);
 
-        let mut signed = Image::zeros(1, 3, 1, SampleType::I8).unwrap();
+        let mut signed = Mat::zeros(1, 3, 1, SampleType::I8).unwrap();
         signed.set(0, 0, 0, -4.4);
         signed.set(0, 1, 0, -300.0);
         signed.set(0, 2, 0, 130.0);
@@ -1206,7 +1189,7 @@ mod tests {
 
     #[test]
     fn converts_between_sample_types() {
-        let image = Image::new(1, 4, 1, vec![300u16, 7, 0, 65535]).unwrap();
+        let image = Mat::new(1, 4, 1, vec![300u16, 7, 0, 65535]).unwrap();
 
         let narrow = image.convert(SampleType::U8);
         assert_eq!(narrow.sample_type(), SampleType::U8);
@@ -1217,7 +1200,7 @@ mod tests {
         );
         assert_eq!(image.convert(SampleType::U16), image);
 
-        let negative = Image::new(1, 2, 1, vec![-3.7f64, f64::NAN]).unwrap();
+        let negative = Mat::new(1, 2, 1, vec![-3.7f64, f64::NAN]).unwrap();
         assert_eq!(
             negative.convert(SampleType::U8).as_slice::<u8>().unwrap(),
             &[0, 0]
@@ -1231,7 +1214,7 @@ mod tests {
 
     #[test]
     fn typed_buffers_are_borrowed_when_the_type_matches() {
-        let mut image = Image::new(2, 1, 1, vec![1u8, 2]).unwrap();
+        let mut image = Mat::new(2, 1, 1, vec![1u8, 2]).unwrap();
 
         assert!(matches!(image.to_buf::<u8>(), Cow::Borrowed(_)));
         let widened = image.to_buf::<f32>();
@@ -1247,7 +1230,7 @@ mod tests {
     #[test]
     fn rows_and_pixels_follow_the_interleaved_layout() {
         let samples: Vec<u8> = (0..12).collect();
-        let mut buf = ImageBuf::new(2, 3, 2, samples).unwrap();
+        let mut buf = MatBuf::new(2, 3, 2, samples).unwrap();
 
         assert_eq!(buf.row(1), &[4, 5, 6, 7]);
         assert_eq!(buf.pixel(1, 2), &[10, 11]);
@@ -1265,7 +1248,7 @@ mod tests {
     #[test]
     fn a_region_of_interest_borrows_without_copying() {
         let samples: Vec<u16> = (0..20).collect();
-        let buf = ImageBuf::new(5, 4, 1, samples).unwrap();
+        let buf = MatBuf::new(5, 4, 1, samples).unwrap();
 
         let roi = buf.roi(1, 1, 3, 2).unwrap();
         assert_eq!((roi.width(), roi.height(), roi.stride()), (3, 2, 5));
@@ -1273,17 +1256,14 @@ mod tests {
         assert_eq!(roi.pixel(2, 1), &[13]);
 
         let nested = roi.roi(1, 1, 2, 1).unwrap();
-        assert_eq!(
-            nested.to_buf(),
-            ImageBuf::new(2, 1, 1, vec![12, 13]).unwrap()
-        );
+        assert_eq!(nested.to_buf(), MatBuf::new(2, 1, 1, vec![12, 13]).unwrap());
 
-        assert_eq!(buf.roi(3, 0, 3, 1).unwrap_err(), ImageError::OutOfBounds);
-        assert_eq!(buf.roi(0, 0, 1, 5).unwrap_err(), ImageError::OutOfBounds);
-        assert_eq!(buf.roi(0, 0, 0, 1).unwrap_err(), ImageError::ZeroExtent);
+        assert_eq!(buf.roi(3, 0, 3, 1).unwrap_err(), MatError::OutOfBounds);
+        assert_eq!(buf.roi(0, 0, 1, 5).unwrap_err(), MatError::OutOfBounds);
+        assert_eq!(buf.roi(0, 0, 0, 1).unwrap_err(), MatError::ZeroExtent);
         assert_eq!(
             roi.roi(u32::MAX, 0, 1, 1).unwrap_err(),
-            ImageError::OutOfBounds
+            MatError::OutOfBounds
         );
     }
 
@@ -1294,7 +1274,7 @@ mod tests {
             1u8, 2, 3, 4, 5, 6, 0, 0, //
             7, 8, 9, 10, 11, 12,
         ];
-        let view = ImageView::new(2, 2, 3, 8, &memory).unwrap();
+        let view = MatView::new(2, 2, 3, 8, &memory).unwrap();
 
         assert_eq!(view.row(1), &[7, 8, 9, 10, 11, 12]);
         assert_eq!(view.pixel(1, 0), &[4, 5, 6]);
@@ -1303,15 +1283,15 @@ mod tests {
             [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
         );
         assert_eq!(
-            ImageView::new(2, 2, 3, 5, &memory).unwrap_err(),
-            ImageError::Stride {
+            MatView::new(2, 2, 3, 5, &memory).unwrap_err(),
+            MatError::Stride {
                 stride: 5,
                 row_len: 6
             }
         );
         assert_eq!(
-            ImageView::new(2, 2, 3, 8, &memory[..13]).unwrap_err(),
-            ImageError::SampleCount {
+            MatView::new(2, 2, 3, 8, &memory[..13]).unwrap_err(),
+            MatError::SampleCount {
                 expected: 14,
                 actual: 13
             }
@@ -1320,8 +1300,8 @@ mod tests {
 
     #[test]
     fn a_mutable_region_writes_only_inside_itself() {
-        let mut buf = ImageBuf::filled(4, 3, 1, 0i16).unwrap();
-        let patch = ImageBuf::new(2, 1, 1, vec![-5i16, 5]).unwrap();
+        let mut buf = MatBuf::filled(4, 3, 1, 0i16).unwrap();
+        let patch = MatBuf::new(2, 1, 1, vec![-5i16, 5]).unwrap();
 
         let mut roi = buf.roi_mut(1, 0, 2, 2).unwrap();
         roi.fill(7);
@@ -1335,38 +1315,37 @@ mod tests {
     #[test]
     #[should_panic(expected = "cannot copy a 2x1 view with 1 channels into a 1x1 view")]
     fn copying_between_views_of_different_extents_panics() {
-        let mut target = ImageBuf::filled(1, 1, 1, 0u8).unwrap();
-        let source = ImageBuf::filled(2, 1, 1, 0u8).unwrap();
+        let mut target = MatBuf::filled(1, 1, 1, 0u8).unwrap();
+        let source = MatBuf::filled(2, 1, 1, 0u8).unwrap();
         target.view_mut().copy_from(source.view());
     }
 
     #[test]
     fn channel_planes_round_trip_through_f64() {
-        let image = Image::new(2, 1, 3, vec![1i32, 2, 3, 4, 5, 6]).unwrap();
+        let image = Mat::new(2, 1, 3, vec![1i32, 2, 3, 4, 5, 6]).unwrap();
 
         let planes = image.channel_planes();
         assert_eq!(planes, [vec![1.0, 4.0], vec![2.0, 5.0], vec![3.0, 6.0]]);
         assert_eq!(
-            Image::from_channel_planes(2, 1, SampleType::I32, &planes).unwrap(),
+            Mat::from_channel_planes(2, 1, SampleType::I32, &planes).unwrap(),
             image
         );
         assert_eq!(
-            Image::from_channel_planes(2, 1, SampleType::U8, &[vec![1.4, 300.0]])
+            Mat::from_channel_planes(2, 1, SampleType::U8, &[vec![1.4, 300.0]])
                 .unwrap()
                 .as_slice::<u8>(),
             Some(&[1, 255][..])
         );
         assert_eq!(
-            Image::from_channel_planes(2, 1, SampleType::U8, &[vec![0.0; 2], vec![0.0]])
-                .unwrap_err(),
-            ImageError::SampleCount {
+            Mat::from_channel_planes(2, 1, SampleType::U8, &[vec![0.0; 2], vec![0.0]]).unwrap_err(),
+            MatError::SampleCount {
                 expected: 2,
                 actual: 1
             }
         );
         assert_eq!(
-            Image::from_channel_planes(2, 1, SampleType::U8, &[]).unwrap_err(),
-            ImageError::ZeroExtent
+            Mat::from_channel_planes(2, 1, SampleType::U8, &[]).unwrap_err(),
+            MatError::ZeroExtent
         );
     }
 

@@ -1,13 +1,13 @@
-//! Color-space conversions, channel operations, and intensity adjustments over [`Image`].
+//! Color-space conversions, channel operations, and intensity adjustments over [`Mat`].
 //!
 //! All functions are pure and operate on `f64` intermediates before converting back to the
-//! destination [`SampleType`](crate::image::SampleType).
+//! destination [`SampleType`](crate::mat::SampleType).
 
 use std::error::Error;
 use std::fmt;
 
-use crate::dispatch_image;
-use crate::image::{Image, Sample, SampleType};
+use crate::dispatch_mat;
+use crate::mat::{Mat, Sample, SampleType};
 
 /// Method for converting RGB to grayscale.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -53,7 +53,7 @@ impl Error for ColorError {}
 /// # Errors
 ///
 /// Fails with [`ColorError::InvalidChannels`] when the image has 2 channels.
-pub fn grayscale(image: &Image, standard: GrayscaleStandard) -> Result<Image, ColorError> {
+pub fn grayscale(image: &Mat, standard: GrayscaleStandard) -> Result<Mat, ColorError> {
     if image.channels() == 1 {
         return Ok(image.clone());
     }
@@ -68,7 +68,7 @@ pub fn grayscale(image: &Image, standard: GrayscaleStandard) -> Result<Image, Co
         GrayscaleStandard::Bt601 => (0.299, 0.587, 0.114),
         GrayscaleStandard::Average => (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0),
     };
-    dispatch_image!(image, buf: T => {
+    dispatch_mat!(image, buf: T => {
         let gray = buf
             .as_slice()
             .chunks_exact(buf.channels() as usize)
@@ -77,7 +77,7 @@ pub fn grayscale(image: &Image, standard: GrayscaleStandard) -> Result<Image, Co
                 T::from_f64(wr * r + wg * g + wb * b)
             })
             .collect();
-        Ok(Image::new(buf.width(), buf.height(), 1, gray).expect("dimensions match source image"))
+        Ok(Mat::new(buf.width(), buf.height(), 1, gray).expect("dimensions match source image"))
     })
 }
 
@@ -90,7 +90,7 @@ pub fn grayscale(image: &Image, standard: GrayscaleStandard) -> Result<Image, Co
 /// # Errors
 ///
 /// Fails with [`ColorError::InvalidChannels`] when the image has fewer than 3 channels.
-pub fn rgb_to_hsv(image: &Image) -> Result<Image, ColorError> {
+pub fn rgb_to_hsv(image: &Mat) -> Result<Mat, ColorError> {
     if image.channels() < 3 {
         return Err(ColorError::InvalidChannels {
             expected: "3 or 4",
@@ -125,7 +125,7 @@ pub fn rgb_to_hsv(image: &Image) -> Result<Image, ColorError> {
         out[base + 1] = s as f32;
         out[base + 2] = max as f32;
     }
-    Ok(Image::new(image.width(), image.height(), 3, out).expect("dimensions match source image"))
+    Ok(Mat::new(image.width(), image.height(), 3, out).expect("dimensions match source image"))
 }
 
 /// Converts a 3- or 4-channel HSV image to a 3-channel `f32` RGB image.
@@ -136,7 +136,7 @@ pub fn rgb_to_hsv(image: &Image) -> Result<Image, ColorError> {
 /// # Errors
 ///
 /// Fails with [`ColorError::InvalidChannels`] when the image has fewer than 3 channels.
-pub fn hsv_to_rgb(image: &Image) -> Result<Image, ColorError> {
+pub fn hsv_to_rgb(image: &Mat) -> Result<Mat, ColorError> {
     if image.channels() < 3 {
         return Err(ColorError::InvalidChannels {
             expected: "3 or 4",
@@ -167,17 +167,17 @@ pub fn hsv_to_rgb(image: &Image) -> Result<Image, ColorError> {
         out[base + 1] = (green + offset) as f32;
         out[base + 2] = (blue + offset) as f32;
     }
-    Ok(Image::new(image.width(), image.height(), 3, out).expect("dimensions match source image"))
+    Ok(Mat::new(image.width(), image.height(), 3, out).expect("dimensions match source image"))
 }
 
 /// Splits an image into one single-channel image per channel, preserving sample type.
-pub fn split_channels(image: &Image) -> Vec<Image> {
-    dispatch_image!(image, buf => {
+pub fn split_channels(image: &Mat) -> Vec<Mat> {
+    dispatch_mat!(image, buf => {
         let channels = buf.channels() as usize;
         (0..channels)
             .map(|channel| {
                 let plane = buf.as_slice()[channel..].iter().step_by(channels).copied().collect();
-                Image::new(buf.width(), buf.height(), 1, plane)
+                Mat::new(buf.width(), buf.height(), 1, plane)
                     .expect("dimensions match source image")
             })
             .collect()
@@ -190,7 +190,7 @@ pub fn split_channels(image: &Image) -> Vec<Image> {
 ///
 /// Fails with [`ColorError::IncompatibleMerge`] if `images` is empty or their widths, heights, or
 /// sample types do not match.
-pub fn merge_channels(images: &[&Image]) -> Result<Image, ColorError> {
+pub fn merge_channels(images: &[&Mat]) -> Result<Mat, ColorError> {
     let Some(first) = images.first() else {
         return Err(ColorError::IncompatibleMerge(
             "at least one image is required to merge".into(),
@@ -215,7 +215,7 @@ pub fn merge_channels(images: &[&Image]) -> Result<Image, ColorError> {
         }
     }
     let channels: u32 = images.iter().map(|image| image.channels()).sum();
-    dispatch_image!(*first, _first: T => {
+    dispatch_mat!(*first, _first: T => {
         let mut sources: Vec<_> = images
             .iter()
             .map(|image| {
@@ -230,7 +230,7 @@ pub fn merge_channels(images: &[&Image]) -> Result<Image, ColorError> {
                 samples.extend_from_slice(source.next().expect("sizes were checked"));
             }
         }
-        Image::new(width, height, channels, samples)
+        Mat::new(width, height, channels, samples)
             .map_err(|error| ColorError::IncompatibleMerge(error.to_string()))
     })
 }
@@ -240,7 +240,7 @@ pub fn merge_channels(images: &[&Image]) -> Result<Image, ColorError> {
 /// # Errors
 ///
 /// Fails with [`ColorError::InvalidParam`] when `gamma_val` is not finite or is not positive.
-pub fn gamma(image: &Image, gamma_val: f64) -> Result<Image, ColorError> {
+pub fn gamma(image: &Mat, gamma_val: f64) -> Result<Mat, ColorError> {
     if !gamma_val.is_finite() || gamma_val <= 0.0 {
         return Err(ColorError::InvalidParam(
             "gamma must be finite and greater than 0".into(),
@@ -267,7 +267,7 @@ pub fn gamma(image: &Image, gamma_val: f64) -> Result<Image, ColorError> {
 }
 
 /// Equalizes each channel's intensity histogram using a 256-bin CDF mapping.
-pub fn hist_equalize(image: &Image) -> Image {
+pub fn hist_equalize(image: &Mat) -> Mat {
     let Some(range) = processing_range(image) else {
         return image.clone();
     };
@@ -285,12 +285,7 @@ pub fn hist_equalize(image: &Image) -> Image {
 ///
 /// Fails with [`ColorError::InvalidParam`] when `grid_x` or `grid_y` is zero, or `clip_limit` is
 /// not finite and positive.
-pub fn clahe(
-    image: &Image,
-    grid_x: u32,
-    grid_y: u32,
-    clip_limit: f64,
-) -> Result<Image, ColorError> {
+pub fn clahe(image: &Mat, grid_x: u32, grid_y: u32, clip_limit: f64) -> Result<Mat, ColorError> {
     if grid_x == 0 || grid_y == 0 {
         return Err(ColorError::InvalidParam(
             "CLAHE tile grid dimensions must be at least 1".into(),
@@ -315,7 +310,7 @@ pub fn clahe(
     Ok(image.with_channel_planes(planes))
 }
 
-fn processing_range(image: &Image) -> Option<(f64, f64)> {
+fn processing_range(image: &Mat) -> Option<(f64, f64)> {
     match image.sample_type() {
         SampleType::U8 => Some((0.0, u8::MAX as f64)),
         SampleType::U16 => Some((0.0, u16::MAX as f64)),
@@ -449,11 +444,11 @@ fn clahe_plane(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::image::SampleType;
+    use crate::mat::SampleType;
 
     #[test]
     fn grayscale_uses_standard_luminance_weights() {
-        let img = Image::new(1, 1, 3, vec![100u8, 200, 50]).unwrap();
+        let img = Mat::new(1, 1, 3, vec![100u8, 200, 50]).unwrap();
         let gray = grayscale(&img, GrayscaleStandard::Bt709).unwrap();
         assert_eq!(gray.channels(), 1);
         let expected = (0.2126_f64 * 100.0 + 0.7152 * 200.0 + 0.0722 * 50.0).round();
@@ -462,7 +457,7 @@ mod tests {
 
     #[test]
     fn grayscale_average_uses_equal_rgb_weights_and_ignores_alpha() {
-        let img = Image::new(1, 1, 4, vec![100u8, 200, 50, 0]).unwrap();
+        let img = Mat::new(1, 1, 4, vec![100u8, 200, 50, 0]).unwrap();
         let gray = grayscale(&img, GrayscaleStandard::Average).unwrap();
         assert_eq!(gray.channels(), 1);
         assert_eq!(gray.get(0, 0, 0), 117.0);
@@ -470,7 +465,7 @@ mod tests {
 
     #[test]
     fn rgb_to_hsv_converts_pure_red_green_blue() {
-        let img = Image::new(3, 1, 3, vec![255u8, 0, 0, 0, 255, 0, 0, 0, 255]).unwrap();
+        let img = Mat::new(3, 1, 3, vec![255u8, 0, 0, 0, 255, 0, 0, 0, 255]).unwrap();
         let hsv = rgb_to_hsv(&img).unwrap();
         assert_eq!(hsv.sample_type(), SampleType::F32);
         assert!((hsv.get(0, 0, 0) - 0.0).abs() < 1e-4);
@@ -482,7 +477,7 @@ mod tests {
 
     #[test]
     fn color_space_conversion_round_trips_rgb_and_hsv() {
-        let rgb = Image::new(
+        let rgb = Mat::new(
             4,
             1,
             3,
@@ -508,7 +503,7 @@ mod tests {
 
     #[test]
     fn split_and_merge_round_trip_an_rgb_image() {
-        let img = Image::new(2, 2, 3, vec![1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]).unwrap();
+        let img = Mat::new(2, 2, 3, vec![1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]).unwrap();
         let parts = split_channels(&img);
         assert_eq!(parts.len(), 3);
         let merged = merge_channels(&[&parts[0], &parts[1], &parts[2]]).unwrap();
@@ -517,7 +512,7 @@ mod tests {
 
     #[test]
     fn signed_samples_use_the_full_intensity_range() {
-        let img = Image::new(2, 1, 3, vec![-128i8; 3].into_iter().chain([0; 3]).collect()).unwrap();
+        let img = Mat::new(2, 1, 3, vec![-128i8; 3].into_iter().chain([0; 3]).collect()).unwrap();
         let hsv = rgb_to_hsv(&img).unwrap();
         assert_eq!(hsv.get(0, 0, 2), 0.0);
         assert!((hsv.get(1, 0, 2) - 128.0 / 255.0).abs() < 1e-6);
@@ -528,13 +523,13 @@ mod tests {
 
     #[test]
     fn floating_point_adjustments_use_the_observed_range() {
-        let gray = Image::new(3, 1, 1, vec![1000.0f32, 2000.0, 3000.0]).unwrap();
+        let gray = Mat::new(3, 1, 1, vec![1000.0f32, 2000.0, 3000.0]).unwrap();
         assert_eq!(
             gamma(&gray, 2.0).unwrap().as_slice::<f32>(),
             Some(&[1000.0, 1500.0, 3000.0][..])
         );
 
-        let rgb = Image::new(2, 1, 3, vec![2000.0f32, 0.0, 0.0, 0.0, 2000.0, 0.0]).unwrap();
+        let rgb = Mat::new(2, 1, 3, vec![2000.0f32, 0.0, 0.0, 0.0, 2000.0, 0.0]).unwrap();
         let hsv = rgb_to_hsv(&rgb).unwrap();
         assert_eq!(
             hsv.as_slice::<f32>(),
@@ -550,7 +545,7 @@ mod tests {
                 data.push(100 + ((x + y) % 10));
             }
         }
-        let img = Image::new(16, 16, 1, data).unwrap();
+        let img = Mat::new(16, 16, 1, data).unwrap();
         let out = clahe(&img, 4, 4, 2.0).unwrap();
         assert_eq!((out.width(), out.height(), out.channels()), (16, 16, 1));
         let samples = out.as_slice::<u8>().unwrap();

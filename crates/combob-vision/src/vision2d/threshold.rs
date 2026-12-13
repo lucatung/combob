@@ -1,4 +1,4 @@
-//! Thresholding, inversion, and masking operations over [`Image`].
+//! Thresholding, inversion, and masking operations over [`Mat`].
 //!
 //! Thresholding functions accept single-channel images (or convert multi-channel images to
 //! grayscale first via BT.709 luminance) and return a single-channel `u8` binary mask with values
@@ -8,8 +8,8 @@ use std::error::Error;
 use std::fmt;
 
 use crate::color::{GrayscaleStandard, grayscale};
-use crate::dispatch_image;
-use crate::image::{Image, Sample, SampleType};
+use crate::dispatch_mat;
+use crate::mat::{Mat, Sample, SampleType};
 
 /// Why a threshold or masking operation could not run.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -43,7 +43,7 @@ impl Error for ThresholdError {}
 ///
 /// Fails with [`ThresholdError::InvalidParam`] when `threshold` is not finite or the input image
 /// cannot be converted to grayscale.
-pub fn fixed(image: &Image, threshold: f64, invert: bool) -> Result<Image, ThresholdError> {
+pub fn fixed(image: &Mat, threshold: f64, invert: bool) -> Result<Mat, ThresholdError> {
     if !threshold.is_finite() {
         return Err(ThresholdError::InvalidParam(
             "threshold must be finite".into(),
@@ -55,7 +55,7 @@ pub fn fixed(image: &Image, threshold: f64, invert: bool) -> Result<Image, Thres
         .into_iter()
         .map(|v| if v > threshold { hi } else { lo })
         .collect();
-    Ok(Image::new(image.width(), image.height(), 1, mask).expect("dimensions match source image"))
+    Ok(Mat::new(image.width(), image.height(), 1, mask).expect("dimensions match source image"))
 }
 
 /// Computes Otsu's global threshold by maximizing between-class variance over a 256-bin histogram,
@@ -64,7 +64,7 @@ pub fn fixed(image: &Image, threshold: f64, invert: bool) -> Result<Image, Thres
 /// # Errors
 ///
 /// Fails with [`ThresholdError::InvalidParam`] if the image cannot be converted to grayscale.
-pub fn otsu(image: &Image, invert: bool) -> Result<(Image, f64), ThresholdError> {
+pub fn otsu(image: &Mat, invert: bool) -> Result<(Mat, f64), ThresholdError> {
     let gray = to_gray_plane(image)?;
     let mut min = f64::INFINITY;
     let mut max = f64::NEG_INFINITY;
@@ -78,7 +78,7 @@ pub fn otsu(image: &Image, invert: bool) -> Result<(Image, f64), ThresholdError>
     }
     if (max - min).abs() <= 1e-12 {
         let val = if invert { 255u8 } else { 0u8 };
-        let mask = Image::new(image.width(), image.height(), 1, vec![val; gray.len()])
+        let mask = Mat::new(image.width(), image.height(), 1, vec![val; gray.len()])
             .expect("dimensions match source image");
         return Ok((mask, min));
     }
@@ -129,7 +129,7 @@ pub fn otsu(image: &Image, invert: bool) -> Result<(Image, f64), ThresholdError>
         .map(|v| if v > threshold { hi } else { lo })
         .collect();
     let mask =
-        Image::new(image.width(), image.height(), 1, mask).expect("dimensions match source image");
+        Mat::new(image.width(), image.height(), 1, mask).expect("dimensions match source image");
     Ok((mask, threshold))
 }
 
@@ -142,11 +142,11 @@ pub fn otsu(image: &Image, invert: bool) -> Result<(Image, f64), ThresholdError>
 ///
 /// Fails with [`ThresholdError::InvalidParam`] when `radius` is zero or `offset` is not finite.
 pub fn adaptive(
-    image: &Image,
+    image: &Mat,
     radius: u32,
     offset: f64,
     invert: bool,
-) -> Result<Image, ThresholdError> {
+) -> Result<Mat, ThresholdError> {
     if radius == 0 {
         return Err(ThresholdError::InvalidParam(
             "adaptive threshold radius must be at least 1".into(),
@@ -193,11 +193,11 @@ pub fn adaptive(
             };
         }
     }
-    Ok(Image::new(image.width(), image.height(), 1, mask).expect("dimensions match source image"))
+    Ok(Mat::new(image.width(), image.height(), 1, mask).expect("dimensions match source image"))
 }
 
 /// Inverts integer samples across their type range and float samples across their observed range.
-pub fn invert(image: &Image) -> Image {
+pub fn invert(image: &Mat) -> Mat {
     let range = match image.sample_type() {
         SampleType::U8 => Some((0.0, u8::MAX as f64)),
         SampleType::U16 => Some((0.0, u16::MAX as f64)),
@@ -210,7 +210,7 @@ pub fn invert(image: &Image) -> Image {
     let Some((low, high)) = range else {
         return image.clone();
     };
-    dispatch_image!(image, buf: T => {
+    dispatch_mat!(image, buf: T => {
         buf.map(|value| T::from_f64(low + high - value.to_f64())).into()
     })
 }
@@ -221,19 +221,19 @@ pub fn invert(image: &Image) -> Image {
 /// # Errors
 ///
 /// Fails with [`ThresholdError::SizeMismatch`] when `image` and `mask` differ in width or height.
-pub fn apply_mask(image: &Image, mask: &Image) -> Result<Image, ThresholdError> {
+pub fn apply_mask(image: &Mat, mask: &Mat) -> Result<Mat, ThresholdError> {
     if image.width() != mask.width() || image.height() != mask.height() {
         return Err(ThresholdError::SizeMismatch {
             image: (image.width(), image.height()),
             mask: (mask.width(), mask.height()),
         });
     }
-    let keep: Vec<bool> = dispatch_image!(mask, buf: T => {
+    let keep: Vec<bool> = dispatch_mat!(mask, buf: T => {
         let channels = buf.channels() as usize;
         buf.as_slice().iter().step_by(channels).map(|&value| value != T::default()).collect()
     });
     let mut out = image.clone();
-    dispatch_image!(&mut out, buf => {
+    dispatch_mat!(&mut out, buf => {
         let channels = buf.channels() as usize;
         for (pixel, &keep) in buf.as_mut_slice().chunks_exact_mut(channels).zip(&keep) {
             if !keep {
@@ -244,7 +244,7 @@ pub fn apply_mask(image: &Image, mask: &Image) -> Result<Image, ThresholdError> 
     Ok(out)
 }
 
-fn to_gray_plane(image: &Image) -> Result<Vec<f64>, ThresholdError> {
+fn to_gray_plane(image: &Mat) -> Result<Vec<f64>, ThresholdError> {
     let gray = grayscale(image, GrayscaleStandard::Bt709)
         .map_err(|error| ThresholdError::InvalidParam(error.to_string()))?;
     Ok(gray.channel_planes().into_iter().next().unwrap_or_default())
@@ -260,7 +260,7 @@ mod tests {
         for v in &mut data[32..] {
             *v = 220;
         }
-        let img = Image::new(8, 8, 1, data).unwrap();
+        let img = Mat::new(8, 8, 1, data).unwrap();
         let (mask, threshold) = otsu(&img, false).unwrap();
         assert!((20.0..220.0).contains(&threshold));
         let bytes = mask.as_slice::<u8>().unwrap();
@@ -277,7 +277,7 @@ mod tests {
             }
         }
         data[4 * 9 + 4] = 250;
-        let img = Image::new(9, 9, 1, data).unwrap();
+        let img = Mat::new(9, 9, 1, data).unwrap();
         let mask = adaptive(&img, 2, -20.0, false).unwrap();
         assert_eq!(mask.get(4, 4, 0), 255.0);
         assert_eq!(mask.get(0, 0, 0), 0.0);
@@ -285,22 +285,22 @@ mod tests {
 
     #[test]
     fn apply_mask_zeros_masked_out_pixels() {
-        let img = Image::new(2, 1, 3, vec![10u8, 20, 30, 40, 50, 60]).unwrap();
-        let mask = Image::new(2, 1, 1, vec![0u8, 255]).unwrap();
+        let img = Mat::new(2, 1, 3, vec![10u8, 20, 30, 40, 50, 60]).unwrap();
+        let mask = Mat::new(2, 1, 1, vec![0u8, 255]).unwrap();
         let out = apply_mask(&img, &mask).unwrap();
         assert_eq!(out.as_slice::<u8>().unwrap(), &[0, 0, 0, 40, 50, 60]);
     }
 
     #[test]
     fn invert_preserves_signed_endpoints() {
-        let img = Image::new(3, 1, 1, vec![i8::MIN, -1, i8::MAX]).unwrap();
+        let img = Mat::new(3, 1, 1, vec![i8::MIN, -1, i8::MAX]).unwrap();
         let inverted = invert(&img);
         assert_eq!(inverted.as_slice::<i8>(), Some(&[127, 0, -128][..]));
     }
 
     #[test]
     fn invert_uses_the_observed_float_range() {
-        let img = Image::new(3, 1, 1, vec![100.0f32, 200.0, 300.0]).unwrap();
+        let img = Mat::new(3, 1, 1, vec![100.0f32, 200.0, 300.0]).unwrap();
         let inverted = invert(&img);
         assert_eq!(inverted.as_slice::<f32>(), Some(&[300.0, 200.0, 100.0][..]));
     }

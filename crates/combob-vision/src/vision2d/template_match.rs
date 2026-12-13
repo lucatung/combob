@@ -11,7 +11,7 @@ use std::fmt;
 use crate::color::{GrayscaleStandard, grayscale};
 use crate::edges::separable_gradients;
 use crate::filters;
-use crate::image::Image;
+use crate::mat::Mat;
 
 const NUM_BINS: usize = 16;
 
@@ -112,7 +112,7 @@ impl ShapeTemplate {
     /// Fails when `grad_threshold` is invalid, `max_features == 0`, or no edge pixels exceed
     /// `grad_threshold`.
     pub fn learn(
-        template: &Image,
+        template: &Mat,
         grad_threshold: f64,
         max_features: usize,
     ) -> Result<Self, MatchError> {
@@ -228,7 +228,7 @@ impl ShapeTemplate {
     /// Fails when `params` contains invalid thresholds or angle step.
     pub fn match_image(
         &self,
-        target: &Image,
+        target: &Mat,
         params: MatchParams,
     ) -> Result<Vec<ShapeMatch>, MatchError> {
         validate_params(&params)?;
@@ -373,8 +373,8 @@ impl ShapeTemplate {
 
 /// Convenience helper: learns a [`ShapeTemplate`] from `template` and matches it in `target`.
 pub fn match_shape(
-    target: &Image,
-    template: &Image,
+    target: &Mat,
+    template: &Mat,
     params: MatchParams,
 ) -> Result<Vec<ShapeMatch>, MatchError> {
     let model = ShapeTemplate::learn(template, params.grad_threshold, params.max_features)?;
@@ -566,7 +566,7 @@ fn bilinear_sample(map: &[f64], width: usize, height: usize, x: f64, y: f64) -> 
     top * (1.0 - ty) + bottom * ty
 }
 
-fn extract_gradients(image: &Image) -> Result<(Vec<f64>, Vec<f64>), MatchError> {
+fn extract_gradients(image: &Mat) -> Result<(Vec<f64>, Vec<f64>), MatchError> {
     let gray = grayscale(image, GrayscaleStandard::Bt709)
         .map_err(|error| MatchError::InvalidParam(error.to_string()))?;
     let smoothed = filters::gaussian(&gray, 1.0)
@@ -658,11 +658,11 @@ mod tests {
     fn shape_template_locates_matching_rectangle_in_scene() {
         let mut tpl_buf = vec![20u8; 20 * 20];
         draw_box(&mut tpl_buf, 20, 4, 5, 12, 10);
-        let tpl = Image::new(20, 20, 1, tpl_buf).unwrap();
+        let tpl = Mat::new(20, 20, 1, tpl_buf).unwrap();
 
         let mut scene_buf = vec![20u8; 64 * 64];
         draw_box(&mut scene_buf, 64, 30, 22, 12, 10);
-        let scene = Image::new(64, 64, 1, scene_buf).unwrap();
+        let scene = Mat::new(64, 64, 1, scene_buf).unwrap();
 
         let matches = match_shape(&scene, &tpl, MatchParams::default()).unwrap();
         assert!(!matches.is_empty());
@@ -682,7 +682,7 @@ mod tests {
     fn shape_template_refines_fractional_translation() {
         let mut tpl_buf = vec![20u8; 20 * 20];
         draw_box(&mut tpl_buf, 20, 4, 5, 12, 10);
-        let tpl = Image::new(20, 20, 1, tpl_buf).unwrap();
+        let tpl = Mat::new(20, 20, 1, tpl_buf).unwrap();
         let scene = crate::geometry::affine(
             &tpl,
             [1.0, 0.0, 20.35, 0.0, 1.0, 17.65],
@@ -702,7 +702,7 @@ mod tests {
     fn shape_template_refines_rotation_between_coarse_steps() {
         let mut tpl_buf = vec![20u8; 48 * 48];
         draw_box(&mut tpl_buf, 48, 10, 11, 28, 26);
-        let tpl = Image::new(48, 48, 1, tpl_buf).unwrap();
+        let tpl = Mat::new(48, 48, 1, tpl_buf).unwrap();
         let expected_angle = 13.4;
         let scene = crate::geometry::rotate(
             &tpl,

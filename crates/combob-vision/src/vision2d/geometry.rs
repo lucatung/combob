@@ -1,10 +1,10 @@
-//! Geometric transforms, ROI cropping, resampling, and lens undistortion over [`Image`].
+//! Geometric transforms, ROI cropping, resampling, and lens undistortion over [`Mat`].
 
 use std::error::Error;
 use std::fmt;
 
-use crate::dispatch_image;
-use crate::image::Image;
+use crate::dispatch_mat;
+use crate::mat::Mat;
 
 /// Resampling kernel used by geometric transforms.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -37,13 +37,7 @@ impl Error for GeometryError {}
 /// # Errors
 ///
 /// Fails when `width` or `height` is zero or the region extends outside the image.
-pub fn crop(
-    image: &Image,
-    x: u32,
-    y: u32,
-    width: u32,
-    height: u32,
-) -> Result<Image, GeometryError> {
+pub fn crop(image: &Mat, x: u32, y: u32, width: u32, height: u32) -> Result<Mat, GeometryError> {
     if width == 0 || height == 0 {
         return Err(GeometryError::InvalidParam(
             "crop width and height must be at least 1".into(),
@@ -56,7 +50,7 @@ pub fn crop(
             image.height()
         )));
     }
-    dispatch_image!(image, buf => {
+    dispatch_mat!(image, buf => {
         let region = buf.roi(x, y, width, height).expect("the region was checked to fit");
         Ok(region.to_buf().into())
     })
@@ -68,11 +62,11 @@ pub fn crop(
 ///
 /// Fails when `width` or `height` is zero.
 pub fn resize(
-    image: &Image,
+    image: &Mat,
     width: u32,
     height: u32,
     interpolation: Interpolation,
-) -> Result<Image, GeometryError> {
+) -> Result<Mat, GeometryError> {
     if width == 0 || height == 0 {
         return Err(GeometryError::InvalidParam(
             "resize width and height must be at least 1".into(),
@@ -101,17 +95,17 @@ pub fn resize(
         })
         .collect();
     Ok(
-        Image::from_channel_planes(width, height, image.sample_type(), &out_planes)
+        Mat::from_channel_planes(width, height, image.sample_type(), &out_planes)
             .expect("every output plane covers the output image"),
     )
 }
 
 /// Flips an image horizontally and/or vertically.
-pub fn flip(image: &Image, horizontal: bool, vertical: bool) -> Image {
+pub fn flip(image: &Mat, horizontal: bool, vertical: bool) -> Mat {
     if !horizontal && !vertical {
         return image.clone();
     }
-    dispatch_image!(image, buf: T => {
+    dispatch_mat!(image, buf: T => {
         let channels = buf.channels() as usize;
         let mut samples: Vec<T> = Vec::with_capacity(buf.as_slice().len());
         let push = |row: &[T]| {
@@ -135,7 +129,7 @@ pub fn flip(image: &Image, horizontal: bool, vertical: bool) -> Image {
         } else {
             buf.rows().for_each(push);
         }
-        Image::new(buf.width(), buf.height(), buf.channels(), samples)
+        Mat::new(buf.width(), buf.height(), buf.channels(), samples)
             .expect("a flip keeps the extents of its input")
     })
 }
@@ -147,10 +141,10 @@ pub fn flip(image: &Image, horizontal: bool, vertical: bool) -> Image {
 ///
 /// Fails when `angle_deg` is not finite.
 pub fn rotate(
-    image: &Image,
+    image: &Mat,
     angle_deg: f64,
     interpolation: Interpolation,
-) -> Result<Image, GeometryError> {
+) -> Result<Mat, GeometryError> {
     if !angle_deg.is_finite() {
         return Err(GeometryError::InvalidParam(
             "rotation angle must be finite".into(),
@@ -183,12 +177,12 @@ pub fn rotate(
 ///
 /// Fails when the matrix is singular or non-finite, or `width`/`height` is zero.
 pub fn affine(
-    image: &Image,
+    image: &Mat,
     matrix: [f64; 6],
     width: u32,
     height: u32,
     interpolation: Interpolation,
-) -> Result<Image, GeometryError> {
+) -> Result<Mat, GeometryError> {
     if width == 0 || height == 0 {
         return Err(GeometryError::InvalidParam(
             "output width and height must be at least 1".into(),
@@ -236,7 +230,7 @@ pub fn affine(
 /// Fails when `width` or `height` is zero or any pose coordinate or angle is non-finite.
 #[allow(clippy::too_many_arguments)]
 pub fn align_rigid(
-    image: &Image,
+    image: &Mat,
     src_x: f64,
     src_y: f64,
     src_angle_deg: f64,
@@ -246,7 +240,7 @@ pub fn align_rigid(
     width: u32,
     height: u32,
     interpolation: Interpolation,
-) -> Result<Image, GeometryError> {
+) -> Result<Mat, GeometryError> {
     if width == 0 || height == 0 {
         return Err(GeometryError::InvalidParam(
             "output width and height must be at least 1".into(),
@@ -285,7 +279,7 @@ pub fn align_rigid(
 /// Fails when `fx` or `fy` is non-positive or any parameter is non-finite.
 #[allow(clippy::too_many_arguments)]
 pub fn undistort(
-    image: &Image,
+    image: &Mat,
     fx: f64,
     fy: f64,
     cx: f64,
@@ -294,7 +288,7 @@ pub fn undistort(
     k2: f64,
     p1: f64,
     p2: f64,
-) -> Result<Image, GeometryError> {
+) -> Result<Mat, GeometryError> {
     if ![fx, fy, cx, cy, k1, k2, p1, p2]
         .iter()
         .all(|v| v.is_finite())
@@ -330,7 +324,7 @@ pub fn undistort(
             out
         })
         .collect();
-    Ok(Image::from_channel_planes(
+    Ok(Mat::from_channel_planes(
         image.width(),
         image.height(),
         image.sample_type(),
@@ -346,12 +340,12 @@ fn push_mirrored<T: Copy, const N: usize>(row: &[T], out: &mut Vec<T>) {
 }
 
 fn affine_inverse(
-    image: &Image,
+    image: &Mat,
     inv: [f64; 6],
     width: u32,
     height: u32,
     interpolation: Interpolation,
-) -> Result<Image, GeometryError> {
+) -> Result<Mat, GeometryError> {
     let src_w = image.width() as usize;
     let src_h = image.height() as usize;
     let dst_w = width as usize;
@@ -382,7 +376,7 @@ fn affine_inverse(
         })
         .collect();
     Ok(
-        Image::from_channel_planes(width, height, image.sample_type(), &out_planes)
+        Mat::from_channel_planes(width, height, image.sample_type(), &out_planes)
             .expect("every output plane covers the output image"),
     )
 }
@@ -447,7 +441,7 @@ mod tests {
 
     #[test]
     fn crop_and_flip_preserve_expected_pixels() {
-        let img = Image::new(4, 2, 1, vec![1u8, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+        let img = Mat::new(4, 2, 1, vec![1u8, 2, 3, 4, 5, 6, 7, 8]).unwrap();
         let cropped = crop(&img, 1, 0, 2, 2).unwrap();
         assert_eq!(cropped.as_slice::<u8>().unwrap(), &[2, 3, 6, 7]);
         let flipped = flip(&cropped, true, true);
@@ -458,7 +452,7 @@ mod tests {
     fn horizontal_flip_keeps_channels_of_each_pixel_together() {
         for channels in [3u32, 5] {
             let samples: Vec<u16> = (0..2 * channels as u16).collect();
-            let img = Image::new(2, 1, channels, samples.clone()).unwrap();
+            let img = Mat::new(2, 1, channels, samples.clone()).unwrap();
             let (left, right) = samples.split_at(channels as usize);
             let flipped = flip(&img, true, false);
             assert_eq!(flipped.as_slice::<u16>().unwrap(), [right, left].concat());
@@ -467,7 +461,7 @@ mod tests {
 
     #[test]
     fn resize_scales_uniform_image_cleanly() {
-        let img = Image::new(4, 4, 1, vec![120u8; 16]).unwrap();
+        let img = Mat::new(4, 4, 1, vec![120u8; 16]).unwrap();
         for interp in [
             Interpolation::Nearest,
             Interpolation::Bilinear,
@@ -484,7 +478,7 @@ mod tests {
         // 3x3 image with a bright pixel on the right-center (x=2, y=1).
         let mut data = vec![0u8; 9];
         data[5] = 255;
-        let img = Image::new(3, 3, 1, data).unwrap();
+        let img = Mat::new(3, 3, 1, data).unwrap();
         let rotated = rotate(&img, 90.0, Interpolation::Nearest).unwrap();
         // 90° CCW around center (1, 1) maps (2, 1) -> (1, 0).
         assert_eq!(rotated.get(1, 0, 0), 255.0);
@@ -494,7 +488,7 @@ mod tests {
     #[test]
     fn zero_distortion_undistort_is_identity() {
         let data: Vec<u8> = (0..64).map(|i| (i * 3) as u8).collect();
-        let img = Image::new(8, 8, 1, data).unwrap();
+        let img = Mat::new(8, 8, 1, data).unwrap();
         let out = undistort(&img, 500.0, 500.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0).unwrap();
         assert_eq!(out, img);
     }
@@ -503,7 +497,7 @@ mod tests {
     fn align_rigid_restores_translated_and_rotated_object_to_reference_pose() {
         // Place an L-shaped marker centered at (12, 10) rotated +90° clockwise in image coords:
         // Reference feature (+2, 0) lands at (12, 12); center (0, 0) is at (12, 10).
-        let mut img = Image::zeros(24, 24, 1, crate::image::SampleType::U8).unwrap();
+        let mut img = Mat::zeros(24, 24, 1, crate::mat::SampleType::U8).unwrap();
         img.set(12, 10, 0, 200.0);
         img.set(12, 12, 0, 255.0);
 

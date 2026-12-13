@@ -13,14 +13,14 @@ use std::error::Error;
 use std::fmt;
 use std::time::SystemTime;
 
-use crate::image::{Image, ImageError, Sample, SampleType};
+use crate::mat::{Mat, MatError, Sample, SampleType};
 
 pub mod file;
 
 /// One image delivered by an [`ImageSource`].
 #[derive(Clone, Debug)]
 pub struct Frame {
-    pub image: Image,
+    pub image: Mat,
     /// The position of the frame in its source's sequence, starting at zero.
     pub index: u64,
     /// When the source produced the frame.
@@ -46,8 +46,8 @@ impl fmt::Display for SourceError {
 
 impl Error for SourceError {}
 
-impl From<ImageError> for SourceError {
-    fn from(error: ImageError) -> Self {
+impl From<MatError> for SourceError {
+    fn from(error: MatError) -> Self {
         Self::Invalid(error.to_string())
     }
 }
@@ -91,7 +91,7 @@ impl RandomSource {
         seed: u64,
     ) -> Result<Self, SourceError> {
         // Building one empty frame checks the extents with the image's own rules.
-        Image::zeros(width, height, channels, sample_type)?;
+        Mat::zeros(width, height, channels, sample_type)?;
         Ok(Self {
             width,
             height,
@@ -106,10 +106,10 @@ impl RandomSource {
     fn noise<T: Sample>(
         &mut self,
         mut sample: impl FnMut(&mut SplitMix64) -> T,
-    ) -> Result<Image, ImageError> {
+    ) -> Result<Mat, MatError> {
         let count = self.width as usize * self.height as usize * self.channels as usize;
         let samples = (0..count).map(|_| sample(&mut self.random)).collect();
-        Image::new(self.width, self.height, self.channels, samples)
+        Mat::new(self.width, self.height, self.channels, samples)
     }
 }
 

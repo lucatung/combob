@@ -18,7 +18,7 @@ mod threshold_math;
 
 use std::sync::Arc;
 
-use combob_vision::image::{Image, SampleType};
+use combob_vision::mat::{Mat, SampleType};
 use combob_vision::point_cloud::PointCloud;
 
 use crate::data::{MetricValue, Metrics, Payload, PortDef, PortType};
@@ -74,10 +74,7 @@ pub(crate) fn all_operators() -> Vec<Operator> {
     all
 }
 
-pub(super) fn input_image<'a>(
-    inputs: &'a [&'a Payload],
-    index: usize,
-) -> Result<&'a Image, String> {
+pub(super) fn input_image<'a>(inputs: &'a [&'a Payload], index: usize) -> Result<&'a Mat, String> {
     inputs
         .get(index)
         .and_then(|p| p.as_image())
@@ -88,7 +85,7 @@ pub(super) fn input_image<'a>(
 pub(super) fn input_image_arc<'a>(
     inputs: &'a [&'a Payload],
     index: usize,
-) -> Result<&'a Arc<Image>, String> {
+) -> Result<&'a Arc<Mat>, String> {
     inputs
         .get(index)
         .and_then(|p| p.as_image())

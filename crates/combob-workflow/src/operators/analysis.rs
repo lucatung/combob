@@ -5,7 +5,7 @@ use std::sync::Arc;
 use combob_utils::i18n::LocalizedText;
 
 use combob_vision::blobs::{self, Connectivity};
-use combob_vision::image::Image;
+use combob_vision::mat::Mat;
 use combob_vision::template_match::{MatchParams, ShapeMatch, ShapeTemplate};
 
 use crate::data::{
@@ -415,7 +415,7 @@ fn contour_center(contour: &blobs::Contour) -> [f64; 2] {
 }
 
 struct CachedTemplate {
-    template: Arc<Image>,
+    template: Arc<Mat>,
     grad_threshold: f64,
     max_features: usize,
     model: ShapeTemplate,
@@ -586,7 +586,7 @@ mod tests {
                 pixels[y * 12 + x] = 255;
             }
         }
-        let mask = Arc::new(Image::new(12, 12, 1, pixels).unwrap());
+        let mask = Arc::new(Mat::new(12, 12, 1, pixels).unwrap());
         let payload = Payload::Image(Arc::clone(&mask));
         let operator = OPERATORS
             .iter()
@@ -625,7 +625,7 @@ mod tests {
                 pixels[y * 12 + x] = 255;
             }
         }
-        let payload = Payload::Image(Arc::new(Image::new(12, 12, 1, pixels).unwrap()));
+        let payload = Payload::Image(Arc::new(Mat::new(12, 12, 1, pixels).unwrap()));
         let operator = OPERATORS
             .iter()
             .find(|operator| operator.id == "analysis.contours")
@@ -661,10 +661,10 @@ mod tests {
                 scene_pixels[y * 64 + x] = 220;
             }
         }
-        let target = Arc::new(Image::new(64, 64, 1, scene_pixels).unwrap());
+        let target = Arc::new(Mat::new(64, 64, 1, scene_pixels).unwrap());
         let target_payload = Payload::Image(Arc::clone(&target));
         let template_payload =
-            Payload::Image(Arc::new(Image::new(20, 20, 1, template_pixels).unwrap()));
+            Payload::Image(Arc::new(Mat::new(20, 20, 1, template_pixels).unwrap()));
         let operator = OPERATORS
             .iter()
             .find(|operator| operator.id == "match.shape_template")

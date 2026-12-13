@@ -1,6 +1,6 @@
 //! Saddle-point checkerboard corner detection and grid growing.
 
-use crate::image::Image;
+use crate::mat::Mat;
 use crate::vision2d::color::{GrayscaleStandard, grayscale};
 use crate::vision2d::filters;
 
@@ -13,7 +13,7 @@ use super::{CalibError, Checkerboard, GridPoint};
 /// # Errors
 ///
 /// Fails when `sigma` is invalid or `image` cannot be converted to grayscale.
-pub fn detect_corners(image: &Image, sigma: f64) -> Result<Vec<[f64; 2]>, CalibError> {
+pub fn detect_corners(image: &Mat, sigma: f64) -> Result<Vec<[f64; 2]>, CalibError> {
     let gray = grayscale(image, GrayscaleStandard::Bt709)
         .map_err(|e| CalibError::InvalidParam(e.to_string()))?;
     let smoothed =
@@ -151,7 +151,7 @@ pub fn grow_checkerboard(corners: &[[f64; 2]], rows: usize, cols: usize) -> Opti
 
 /// Detects corners and attempts to assemble a `rows × cols` checkerboard from `image`.
 pub fn detect_checkerboard(
-    image: &Image,
+    image: &Mat,
     sigma: f64,
     rows: usize,
     cols: usize,
@@ -532,7 +532,7 @@ mod tests {
                 buf[(y + 10) * w + (x + 10)] = if dark { 20 } else { 235 };
             }
         }
-        let img = Image::new(w as u32, h as u32, 1, buf).unwrap();
+        let img = Mat::new(w as u32, h as u32, 1, buf).unwrap();
         let (corners, board) = detect_checkerboard(&img, 1.5, 3, 4).unwrap();
         assert!(corners.len() >= 12, "found only {} corners", corners.len());
         let board = board.expect("checkerboard grid should be assembled");
