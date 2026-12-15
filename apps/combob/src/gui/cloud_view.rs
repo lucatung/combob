@@ -326,7 +326,8 @@ impl CloudViewer {
             if cloud.normals.is_some() {
                 summary.push_str(localized!(" · normals", " · 法线"));
             }
-            ui.label(RichText::new(summary).color(theme::TEXT_DIM));
+            let palette = theme::palette();
+            ui.label(RichText::new(summary).color(palette.text_dim));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button(localized!("Fit", "适应视图")).clicked() {
                     self.fit(cloud);
@@ -334,8 +335,9 @@ impl CloudViewer {
             });
         });
 
+        let palette = theme::palette();
         ui.horizontal(|ui| {
-            ui.label(RichText::new(localized!("Color", "颜色")).color(theme::TEXT_DIM));
+            ui.label(RichText::new(localized!("Color", "颜色")).color(palette.text_dim));
             let mut color_modes = vec![(CloudColorMode::HeightZ, "Z")];
             if cloud.colors.is_some() {
                 color_modes.push((CloudColorMode::Rgb, "RGB"));
@@ -360,7 +362,7 @@ impl CloudViewer {
             );
         }
         ui.horizontal(|ui| {
-            ui.label(RichText::new(localized!("Point size", "点大小")).color(theme::TEXT_DIM));
+            ui.label(RichText::new(localized!("Point size", "点大小")).color(palette.text_dim));
             ui.add(egui::Slider::new(&mut self.point_size, 1.5..=8.0).suffix(" px"));
         });
 
@@ -368,7 +370,14 @@ impl CloudViewer {
             vec2(ui.available_width(), VIEWPORT_HEIGHT),
             Sense::click_and_drag(),
         );
-        ui.painter().rect_filled(rect, 0.0, theme::CANVAS);
+        ui.painter()
+            .rect_filled(rect, theme::RADIUS_MD, theme::VIEWPORT_BG);
+        ui.painter().rect_stroke(
+            rect,
+            theme::RADIUS_MD,
+            theme::stroke(1.0, palette.border),
+            egui::StrokeKind::Inside,
+        );
 
         if response.dragged_by(PointerButton::Primary) {
             let delta = response.drag_delta();
@@ -438,7 +447,7 @@ impl CloudViewer {
                 "左键拖动旋转 · 右键拖动平移 · 滚轮缩放 · 双击适配"
             ))
             .small()
-            .color(theme::TEXT_FAINT),
+            .color(palette.text_faint),
         );
 
         if let Some(bounds) = cloud.bounds() {
@@ -454,12 +463,12 @@ impl CloudViewer {
                         localized!("Max", "最大"),
                         localized!("Span", "跨度"),
                     ] {
-                        ui.label(RichText::new(h).small().color(theme::TEXT_FAINT));
+                        ui.label(RichText::new(h).small().color(palette.text_faint));
                     }
                     ui.end_row();
                     let ext = bounds.extents();
                     for (axis, k) in [("X", 0), ("Y", 1), ("Z", 2)] {
-                        ui.label(RichText::new(axis).color(theme::TEXT_DIM));
+                        ui.label(RichText::new(axis).color(palette.text_dim));
                         ui.label(
                             RichText::new(format!("{:.3}", bounds.min[k]))
                                 .monospace()

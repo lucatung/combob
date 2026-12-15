@@ -159,6 +159,11 @@ impl AppConfig {
             .unwrap_or(ProviderChoice::DEFAULT)
     }
 
+    /// Whether the status bar displays the frame rate (`false` by default).
+    pub fn show_fps(&self) -> bool {
+        self.app.show_fps.unwrap_or(false)
+    }
+
     /// Default model configured for `choice`, if any.
     pub fn default_model(&self, choice: ProviderChoice) -> Option<&str> {
         self.provider_section(choice)
@@ -296,6 +301,10 @@ pub struct AppSection {
     pub default_provider: Option<String>,
     /// Initial UI language (`"en"` or `"zh"`).
     pub language: Option<String>,
+    /// Initial UI theme (`"dark"` or `"light"`).
+    pub theme: Option<String>,
+    /// Whether to show the frame rate in the status bar.
+    pub show_fps: Option<bool>,
 }
 
 /// Agent turn settings.
@@ -455,6 +464,8 @@ mod tests {
         let cfg = AppConfig::parse(DEFAULT_SETTINGS_TOML).unwrap();
         assert_eq!(cfg.default_provider(), ProviderChoice::Ollama);
         assert_eq!(cfg.app.language.as_deref(), Some("en"));
+        assert_eq!(cfg.app.theme.as_deref(), Some("dark"));
+        assert!(!cfg.show_fps());
         let (limits, generation) = cfg.resolve_session(ProviderChoice::Ollama, "any");
         assert_eq!(limits.max_model_calls, 64);
         assert_eq!(limits.max_repairs, 5);
@@ -532,6 +543,8 @@ mod tests {
             [app]
             default_provider = "deepseek"
             language = "zh"
+            theme = "light"
+            show_fps = true
 
             [agent]
             max_model_calls = 12
@@ -551,6 +564,9 @@ mod tests {
         let restored = AppConfig::parse(&serialized).unwrap();
         assert_eq!(restored.default_provider(), original.default_provider());
         assert_eq!(restored.app.language, original.app.language);
+        assert_eq!(restored.app.theme, original.app.theme);
+        assert_eq!(restored.show_fps(), original.show_fps());
+        assert!(restored.show_fps());
         assert_eq!(
             restored.agent.max_model_calls,
             original.agent.max_model_calls

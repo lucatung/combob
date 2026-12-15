@@ -9,8 +9,8 @@ use combob_workflow::data::PortDef;
 use combob_workflow::operator::{Operator, operators};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{
-    Align, Align2, Button, FontId, Galley, Id, LayerId, Order, Popup, RichText, ScrollArea, Sense,
-    TextEdit, TextFormat, Ui, pos2, vec2,
+    Align, Align2, Button, FontId, Galley, Id, LayerId, Order, Popup, RectAlign, RichText,
+    ScrollArea, Sense, TextEdit, TextFormat, Tooltip, Ui, pos2, vec2,
 };
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
@@ -44,18 +44,16 @@ impl Palette {
     /// Draws the palette. Returns the identifier of an operator the user clicked, which the caller
     /// adds to the workflow; drags are delivered to the canvas through [`OperatorDrag`].
     pub fn show(&mut self, ui: &mut Ui) -> Option<&'static str> {
+        let palette = theme::palette();
         let mut clicked = None;
-        ui.add_space(4.0);
+        ui.add_space(2.0);
         ui.label(RichText::new(localized!("Operators", "算子")).heading());
         ui.add_space(2.0);
         let search_response = ui.add(
             TextEdit::singleline(&mut self.search)
                 .hint_text(localized!("Search operators", "搜索算子"))
                 .desired_width(f32::INFINITY)
-                .min_size(vec2(
-                    0.0,
-                    2.0 * ui.text_style_height(&egui::TextStyle::Body),
-                ))
+                .min_size(vec2(0.0, 28.0))
                 .align(Align2::LEFT_CENTER),
         );
         if search_response.changed() {
@@ -78,14 +76,14 @@ impl Palette {
                         {
                             continue;
                         }
-                        ui.add_space(8.0);
+                        ui.add_space(6.0);
                         let heading = ui
                             .add(
                                 Button::new(
                                     RichText::new((category.title()).render().to_uppercase())
                                         .small()
                                         .strong()
-                                        .color(theme::TEXT_DIM),
+                                        .color(palette.text_dim),
                                 )
                                 .frame(false),
                             )
@@ -134,12 +132,12 @@ impl Palette {
                         &mut self.matcher,
                         &mut self.utf32_scratch,
                     );
-                    ui.add_space(8.0);
+                    ui.add_space(6.0);
                     ui.label(
                         RichText::new(localized!("SEARCH RESULTS", "搜索结果"))
                             .small()
                             .strong()
-                            .color(theme::TEXT_DIM),
+                            .color(palette.text_dim),
                     );
                     ui.add_space(2.0);
                     if matching.is_empty() {
@@ -148,7 +146,7 @@ impl Palette {
                                 "No operators match this search.",
                                 "没有匹配此搜索的算子。"
                             ))
-                            .color(theme::TEXT_FAINT),
+                            .color(palette.text_faint),
                         );
                     }
                     for operator in matching {
@@ -157,14 +155,14 @@ impl Palette {
                         }
                     }
                 }
-                ui.add_space(12.0);
+                ui.add_space(10.0);
                 ui.label(
                     RichText::new(localized!(
                         "Drag an operator onto the canvas, or click to add it.",
                         "将算子拖到画布上，或点击添加。"
                     ))
                     .small()
-                    .color(theme::TEXT_FAINT),
+                    .color(palette.text_faint),
                 );
             });
         self.jump_to = jump_to;
@@ -206,7 +204,8 @@ fn matching_operators(
 /// Draws one operator card and reports whether it was clicked. Dragging it starts an
 /// [`OperatorDrag`]; hovering it shows the full description and port types.
 fn card(ui: &mut Ui, operator: &Operator) -> bool {
-    let size = vec2(ui.available_width(), 58.0);
+    let palette = theme::palette();
+    let size = vec2(ui.available_width(), 50.0);
     let (id, rect) = ui.allocate_space(size);
     if !ui.is_rect_visible(rect) && !ui.ctx().is_being_dragged(id) {
         return false;
@@ -216,49 +215,70 @@ fn card(ui: &mut Ui, operator: &Operator) -> bool {
     let painter = ui.painter();
     painter.rect_filled(
         rect,
-        0.0,
+        theme::RADIUS_LG,
         if response.hovered() {
-            theme::SURFACE_HOVER
+            palette.surface_hover
         } else {
-            theme::SURFACE
+            palette.surface
         },
     );
+    painter.rect_stroke(
+        rect,
+        theme::RADIUS_LG,
+        theme::stroke(
+            1.0,
+            if response.hovered() {
+                palette.control_border_hover
+            } else {
+                palette.border
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
     painter.text(
-        rect.min + vec2(16.0, 18.0),
+        rect.min + vec2(12.0, 16.0),
         egui::Align2::LEFT_CENTER,
         (operator.title).render(),
-        FontId::proportional(14.0),
-        theme::TEXT,
+        FontId::proportional(12.5),
+        palette.text,
     );
     let summary = layout_summary(
         painter,
         (operator.description).render(),
-        (rect.width() - 48.0).max(0.0),
+        (rect.width() - 40.0).max(0.0),
     );
     let summary_pos = pos2(
-        rect.min.x + 16.0,
-        rect.min.y + 38.0 - summary.size().y / 2.0,
+        rect.min.x + 12.0,
+        rect.min.y + 34.0 - summary.size().y / 2.0,
     );
-    painter.galley(summary_pos, summary, theme::TEXT_DIM);
+    painter.galley(summary_pos, summary, palette.text_dim);
     if response.hovered() {
         widgets::paint_icon(
             painter,
             egui::Rect::from_center_size(
-                pos2(rect.max.x - 18.0, rect.center().y),
-                vec2(12.0, 12.0),
+                pos2(rect.max.x - 16.0, rect.center().y),
+                vec2(11.0, 11.0),
             ),
             Icon::Plus,
-            theme::ACCENT,
+            palette.text,
         );
     }
-    let response = response.on_hover_ui(|tooltip| {
-        tooltip.label((operator.description).render());
-        tooltip.label(
-            RichText::new(operator_port_summary(operator))
-                .small()
-                .color(theme::TEXT_DIM),
-        );
-    });
+    if !response.dragged() {
+        let mut tooltip = Tooltip::for_enabled(&response);
+        tooltip.popup = tooltip
+            .popup
+            .align(RectAlign::RIGHT)
+            .align_alternatives(&[RectAlign::RIGHT_START, RectAlign::RIGHT_END])
+            .gap(8.0);
+        tooltip.show(|ui| {
+            ui.label((operator.description).render());
+            ui.label(
+                RichText::new(operator_port_summary(operator))
+                    .small()
+                    .color(palette.text_dim),
+            );
+        });
+    }
     if response.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         if let Some(pointer) = ui.ctx().pointer_latest_pos() {
@@ -266,14 +286,20 @@ fn card(ui: &mut Ui, operator: &Operator) -> bool {
                 .ctx()
                 .layer_painter(LayerId::new(Order::Tooltip, Id::unique("operator-ghost")));
             let ghost_rect =
-                egui::Rect::from_min_size(pointer + vec2(10.0, 10.0), vec2(170.0, 34.0));
-            ghost.rect_filled(ghost_rect, 0.0, theme::NODE_HEADER);
+                egui::Rect::from_min_size(pointer + vec2(10.0, 10.0), vec2(160.0, 30.0));
+            ghost.rect_filled(ghost_rect, theme::RADIUS_MD, palette.popover);
+            ghost.rect_stroke(
+                ghost_rect,
+                theme::RADIUS_MD,
+                theme::stroke(1.0, palette.border),
+                egui::StrokeKind::Inside,
+            );
             ghost.text(
-                ghost_rect.left_center() + vec2(12.0, 0.0),
+                ghost_rect.left_center() + vec2(10.0, 0.0),
                 egui::Align2::LEFT_CENTER,
                 (operator.title).render(),
-                FontId::proportional(14.0),
-                theme::TEXT,
+                FontId::proportional(12.5),
+                palette.text,
             );
         }
     }
@@ -319,7 +345,7 @@ fn port_side_summary(ports: &[PortDef], empty: &str, populated: &str) -> String 
 fn layout_summary(painter: &egui::Painter, text: &str, max_width: f32) -> Arc<Galley> {
     let mut job = LayoutJob::single_section(
         text.to_owned(),
-        TextFormat::simple(FontId::proportional(12.0), theme::TEXT_DIM),
+        TextFormat::simple(FontId::proportional(11.0), theme::palette().text_dim),
     );
     job.wrap = TextWrapping::truncate_at_width(max_width);
     painter.layout_job(job)

@@ -1,15 +1,85 @@
-//! The look of the application: a OneDark palette and flat, square-cornered surfaces applied to
-//! egui, plus the colors the canvas and panels draw with.
+//! The look of the application: a shadcn Mira style in both dark and light neutral themes, with
+//! egui's UI transition animations disabled.
 //!
-//! Surfaces step from the deep canvas up through the panels to the cards that sit on them, so
-//! depth reads from fill alone. Corners are square and borders are rare: an outline appears only
-//! where it carries meaning, such as selection or keyboard focus. OneDark blue is the primary
-//! accent, while green, yellow, and red distinguish successful, pending, and failed states.
+//! Mira favors compact density, crisp 1 px borders, subtle elevation shadows, and moderate corner
+//! rounding. Colors follow shadcn's neutral palette, with monochrome high-contrast primary actions
+//! and semantic status and port hues tuned separately for dark and light surfaces.
 
-use egui::{
-    Color32, Context, CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle, Vec2,
-    epaint::Shadow,
-};
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use egui::epaint::Shadow;
+use egui::style::ScrollAnimation;
+use egui::{Color32, Context, CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle, Vec2};
+
+/// The active color scheme, encoded for [`ThemeMode::current`].
+static THEME: AtomicU8 = AtomicU8::new(ThemeMode::Dark as u8);
+
+/// The color schemes the interface offers.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ThemeMode {
+    #[default]
+    Dark,
+    Light,
+}
+
+impl ThemeMode {
+    /// Parses a configuration value (`"dark"` or `"light"`, case-insensitive).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "dark" => Some(Self::Dark),
+            "light" => Some(Self::Light),
+            _ => None,
+        }
+    }
+
+    /// Resolves an optional configuration value, falling back to [`Self::Dark`].
+    pub fn from_config(value: Option<&str>) -> Self {
+        value.and_then(Self::parse).unwrap_or_default()
+    }
+
+    /// The theme currently displayed by the interface.
+    pub fn current() -> Self {
+        match THEME.load(Ordering::Relaxed) {
+            1 => Self::Light,
+            _ => Self::Dark,
+        }
+    }
+
+    /// Updates the process-wide theme read by [`palette`].
+    pub fn set(self) {
+        THEME.store(self as u8, Ordering::Relaxed);
+    }
+
+    /// The other theme mode.
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::Dark => Self::Light,
+            Self::Light => Self::Dark,
+        }
+    }
+
+    /// The value written to `settings.toml`.
+    pub fn config_name(self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
+
+    pub fn egui_theme(self) -> egui::Theme {
+        match self {
+            Self::Dark => egui::Theme::Dark,
+            Self::Light => egui::Theme::Light,
+        }
+    }
+
+    pub fn winit_theme(self) -> winit::window::Theme {
+        match self {
+            Self::Dark => winit::window::Theme::Dark,
+            Self::Light => winit::window::Theme::Light,
+        }
+    }
+}
 
 /// The normal and interaction colors for a workflow port type.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -20,287 +90,537 @@ pub struct PortColors {
     pub wire_glow: Color32,
 }
 
-/// The canvas behind the nodes.
-pub const CANVAS: Color32 = Color32::from_rgb(33, 37, 43);
-/// Side panels, the toolbar, and the status bar.
-pub const PANEL: Color32 = Color32::from_rgb(40, 44, 52);
-/// Cards and inputs sitting on a panel.
-pub const SURFACE: Color32 = Color32::from_rgb(44, 49, 60);
-/// A surface under the pointer.
-pub const SURFACE_HOVER: Color32 = Color32::from_rgb(62, 68, 81);
-/// The recessed fill of a disabled control.
-pub const CONTROL_DISABLED_FILL: Color32 = Color32::from_rgb(35, 39, 46);
-/// The quiet outline of an enabled secondary control.
-pub const CONTROL_BORDER: Color32 = Color32::from_rgb(69, 76, 89);
-/// The outline of a hovered secondary control.
-pub const CONTROL_BORDER_HOVER: Color32 = Color32::from_rgb(88, 96, 111);
-/// Opacity used by egui when a native control is disabled.
-pub const CONTROL_DISABLED_ALPHA: f32 = 0.45;
-/// A node's header.
-pub const NODE_HEADER: Color32 = Color32::from_rgb(49, 55, 66);
-/// A node's body.
-pub const NODE_BODY: Color32 = Color32::from_rgb(40, 44, 52);
-/// Hairlines between surfaces.
-pub const BORDER: Color32 = Color32::from_rgb(92, 99, 112);
-/// The grid dots on the canvas.
-pub const GRID: Color32 = Color32::from_rgb(62, 68, 81);
+/// Semantic colors and shadows for one [`ThemeMode`].
+#[derive(Clone, Copy, Debug)]
+pub struct Palette {
+    /// The canvas behind the nodes (`--background`).
+    pub canvas: Color32,
+    /// Side panels, the toolbar, and the status bar (`--sidebar`).
+    pub panel: Color32,
+    /// Cards and secondary buttons sitting on a panel (`--card`).
+    pub surface: Color32,
+    /// A surface or outline control under the pointer (`--accent`).
+    pub surface_hover: Color32,
+    /// Inset fill for form inputs and recessed controls (`--input`).
+    pub input_bg: Color32,
+    /// Floating surfaces such as modals, menus, and popovers (`--popover`).
+    pub popover: Color32,
+    /// Subdued track fill for segmented tabs and off-state switches (`--muted`).
+    pub muted: Color32,
+    /// The recessed fill of a disabled control.
+    pub control_disabled_fill: Color32,
+    /// A node's header.
+    pub node_header: Color32,
+    /// A node's body.
+    pub node_body: Color32,
+    /// Hairlines between panels, cards, and sections (`--border`).
+    pub border: Color32,
+    /// The outline of an enabled outline control or input (`--input`).
+    pub control_border: Color32,
+    /// The outline of a hovered secondary control.
+    pub control_border_hover: Color32,
+    /// Focus ring and active outline (`--ring`).
+    pub ring: Color32,
+    /// The grid dots on the canvas.
+    pub grid: Color32,
+    /// The subdued stroke for wires unrelated to the current selection.
+    pub wire_muted: Color32,
+    /// Scrim painted behind modal dialogs.
+    pub modal_backdrop: Color32,
 
-/// Primary text.
-pub const TEXT: Color32 = Color32::from_rgb(171, 178, 191);
-/// Secondary text.
-pub const TEXT_DIM: Color32 = Color32::from_rgb(127, 132, 142);
-/// Tertiary text.
-pub const TEXT_FAINT: Color32 = Color32::from_rgb(92, 99, 112);
-/// Text and icons on a disabled control.
-pub const ON_CONTROL_DISABLED: Color32 = Color32::from_rgb(82, 88, 99);
-/// Text color used where the result of an agent action is displayed.
-pub const TEXT_RESULT: Color32 = Color32::from_rgb(127, 132, 142);
-/// A color used only to calculate text width and never painted directly.
-pub const MEASUREMENT_TEXT: Color32 = TEXT;
+    /// Primary text (`--foreground`).
+    pub text: Color32,
+    /// Secondary text (`--muted-foreground`).
+    pub text_dim: Color32,
+    /// Tertiary text and placeholders.
+    pub text_faint: Color32,
+    /// Text and icons on a disabled control.
+    pub on_control_disabled: Color32,
+    /// Text color used where the result of an agent action is displayed.
+    pub text_result: Color32,
+    /// A color used only to calculate text width and never painted directly.
+    pub measurement_text: Color32,
 
-/// OneDark blue: the primary action, the selection, and the brand.
-pub const ACCENT: Color32 = Color32::from_rgb(97, 175, 239);
-/// [`ACCENT`] under the pointer.
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(120, 192, 245);
-/// [`ACCENT`] while pressed, at 80% opacity.
-pub const ACCENT_PRESSED: Color32 = Color32::from_rgba_unmultiplied_const(97, 175, 239, 204);
-/// The track of a switch that is on, at 90% opacity.
-pub const ACCENT_TRACK: Color32 = Color32::from_rgba_unmultiplied_const(97, 175, 239, 230);
-/// A dimmed [`ACCENT`], for outlines that must not compete with the accent itself.
-pub const ACCENT_DIM: Color32 = Color32::from_rgba_unmultiplied_const(97, 175, 239, 153);
-/// The fill behind selected text and controls, at 35% opacity.
-pub const ACCENT_SELECTION: Color32 = Color32::from_rgba_unmultiplied_const(97, 175, 239, 89);
-/// A light [`ACCENT`] tint behind highlighted content, at 16% opacity.
-pub const ACCENT_TINT: Color32 = Color32::from_rgba_unmultiplied_const(97, 175, 239, 41);
-/// A faint wash of [`ACCENT`] over large areas that preview an accent action, at 8% opacity.
-pub const ACCENT_WASH: Color32 = Color32::from_rgba_unmultiplied_const(97, 175, 239, 20);
-/// Text and icons on top of [`ACCENT`].
-pub const ON_ACCENT: Color32 = Color32::from_rgb(24, 26, 31);
+    /// Monochrome primary action and selection emphasis (`--primary`).
+    pub accent: Color32,
+    /// [`Self::accent`] under the pointer.
+    pub accent_hover: Color32,
+    /// [`Self::accent`] while pressed.
+    pub accent_pressed: Color32,
+    /// The track of a switch that is on.
+    pub accent_track: Color32,
+    /// A dimmed [`Self::accent`], for outlines that must not compete with the primary emphasis.
+    pub accent_dim: Color32,
+    /// The fill behind selected text and menu items.
+    pub accent_selection: Color32,
+    /// Fill behind user chat messages and highlighted content.
+    pub accent_tint: Color32,
+    /// A faint wash over large preview areas such as marquee selection or file drop targets.
+    pub accent_wash: Color32,
+    /// Text and icons on top of [`Self::accent`] (`--primary-foreground`).
+    pub on_accent: Color32,
 
-/// A successful status.
-pub const OK: Color32 = Color32::from_rgb(152, 195, 121);
-/// A status that needs attention.
-pub const WARNING: Color32 = Color32::from_rgb(229, 192, 123);
-/// A failed status.
-pub const ERROR: Color32 = Color32::from_rgb(224, 108, 117);
-/// A running status.
-pub const LIVE: Color32 = Color32::from_rgb(224, 108, 117);
+    /// A successful status.
+    pub ok: Color32,
+    /// A status that needs attention.
+    pub warning: Color32,
+    /// A failed status (`--destructive`).
+    pub error: Color32,
+    /// A running status.
+    pub live: Color32,
 
-/// A subdued background for warning statuses.
-pub const WARNING_WASH: Color32 = Color32::from_rgba_unmultiplied_const(32, 27, 17, 36);
-/// A subdued background for errors.
-pub const ERROR_WASH: Color32 = Color32::from_rgba_unmultiplied_const(31, 15, 16, 36);
-/// A subdued background for live actions.
-pub const LIVE_FILL: Color32 = Color32::from_rgba_unmultiplied_const(54, 26, 28, 61);
-/// A hovered background for live actions.
-pub const LIVE_FILL_HOVER: Color32 = Color32::from_rgba_unmultiplied_const(76, 37, 40, 87);
-/// The halo around a valid port candidate.
-pub const OK_PORT_HALO: Color32 = Color32::from_rgba_unmultiplied_const(33, 43, 27, 56);
+    /// A subdued background for warning statuses.
+    pub warning_wash: Color32,
+    /// A subdued background for errors.
+    pub error_wash: Color32,
+    /// A subdued background for destructive/live actions.
+    pub live_fill: Color32,
+    /// A hovered background for destructive/live actions.
+    pub live_fill_hover: Color32,
+    /// Border around destructive/live actions.
+    pub live_border: Color32,
+    /// The halo around a valid port candidate.
+    pub ok_port_halo: Color32,
 
-pub const PORT_IMAGE: Color32 = ACCENT;
-pub const PORT_IMAGE_DISCONNECTED: Color32 =
-    Color32::from_rgba_unmultiplied_const(58, 105, 143, 153);
-pub const PORT_IMAGE_HOVER_HALO: Color32 = Color32::from_rgba_unmultiplied_const(21, 39, 53, 56);
-pub const PORT_IMAGE_WIRE_GLOW: Color32 = Color32::from_rgba_unmultiplied_const(24, 44, 60, 64);
+    pub port_image: PortColors,
+    pub port_point_cloud: PortColors,
+    pub port_table: PortColors,
+    pub port_metrics: PortColors,
+    pub port_any: PortColors,
 
-pub const PORT_POINT_CLOUD: Color32 = Color32::from_rgb(198, 120, 221);
-pub const PORT_POINT_CLOUD_DISCONNECTED: Color32 =
-    Color32::from_rgba_unmultiplied_const(119, 72, 133, 153);
-pub const PORT_POINT_CLOUD_HOVER_HALO: Color32 =
-    Color32::from_rgba_unmultiplied_const(44, 26, 49, 56);
-pub const PORT_POINT_CLOUD_WIRE_GLOW: Color32 =
-    Color32::from_rgba_unmultiplied_const(50, 30, 55, 64);
+    pub window_shadow: Shadow,
+    pub popup_shadow: Shadow,
+    pub node_shadow: Shadow,
+    pub selected_node_shadow: Shadow,
+}
 
-pub const PORT_TABLE: Color32 = Color32::from_rgb(86, 182, 194);
-pub const PORT_TABLE_DISCONNECTED: Color32 =
-    Color32::from_rgba_unmultiplied_const(52, 109, 116, 153);
-pub const PORT_TABLE_HOVER_HALO: Color32 = Color32::from_rgba_unmultiplied_const(19, 40, 43, 56);
-pub const PORT_TABLE_WIRE_GLOW: Color32 = Color32::from_rgba_unmultiplied_const(22, 46, 49, 64);
+impl Palette {
+    /// Returns the static palette for `mode`.
+    pub const fn for_mode(mode: ThemeMode) -> &'static Self {
+        match mode {
+            ThemeMode::Dark => &DARK,
+            ThemeMode::Light => &LIGHT,
+        }
+    }
 
-pub const PORT_METRICS: Color32 = OK;
-pub const PORT_METRICS_DISCONNECTED: Color32 =
-    Color32::from_rgba_unmultiplied_const(91, 117, 73, 153);
-pub const PORT_METRICS_HOVER_HALO: Color32 = OK_PORT_HALO;
-pub const PORT_METRICS_WIRE_GLOW: Color32 = Color32::from_rgba_unmultiplied_const(38, 49, 30, 64);
-
-pub const PORT_ANY: Color32 = TEXT_DIM;
-pub const PORT_ANY_DISCONNECTED: Color32 = Color32::from_rgba_unmultiplied_const(76, 79, 85, 153);
-pub const PORT_ANY_HOVER_HALO: Color32 = Color32::from_rgba_unmultiplied_const(28, 29, 31, 56);
-pub const PORT_ANY_WIRE_GLOW: Color32 = Color32::from_rgba_unmultiplied_const(32, 33, 36, 64);
-
-/// The subdued stroke for wires unrelated to the current selection.
-pub const WIRE_MUTED: Color32 = Color32::from_rgba_unmultiplied_const(102, 106, 114, 204);
-
-/// The neutral tint used by image controls that should preserve source pixels.
-pub const IMAGE_TINT: Color32 = Color32::WHITE;
-/// A faint checkerboard tile used behind transparent image pixels.
-pub const CHECKER_TILE: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 5);
-/// A fully transparent fill used by open paths.
-pub const TRANSPARENT: Color32 = Color32::TRANSPARENT;
-
-pub const WINDOW_SHADOW: Shadow = Shadow {
-    offset: [0, 6],
-    blur: 24,
-    spread: 0,
-    color: Color32::from_rgba_unmultiplied_const(0, 0, 0, 80),
-};
-pub const POPUP_SHADOW: Shadow = Shadow {
-    offset: [0, 6],
-    blur: 16,
-    spread: 0,
-    color: Color32::from_rgba_unmultiplied_const(0, 0, 0, 90),
-};
-pub const NODE_SHADOW: Shadow = Shadow {
-    offset: [0, 6],
-    blur: 18,
-    spread: 0,
-    color: Color32::from_rgba_unmultiplied_const(0, 0, 0, 90),
-};
-pub const SELECTED_NODE_SHADOW: Shadow = Shadow {
-    offset: [0, 6],
-    blur: 28,
-    spread: 0,
-    color: Color32::from_rgba_unmultiplied_const(0, 0, 0, 120),
-};
-
-/// Port accent color by [`combob_workflow::PortType`].
-pub fn port_colors(kind: combob_workflow::PortType) -> PortColors {
-    match kind {
-        combob_workflow::PortType::Image => PortColors {
-            normal: PORT_IMAGE,
-            disconnected: PORT_IMAGE_DISCONNECTED,
-            hover_halo: PORT_IMAGE_HOVER_HALO,
-            wire_glow: PORT_IMAGE_WIRE_GLOW,
-        },
-        combob_workflow::PortType::PointCloud => PortColors {
-            normal: PORT_POINT_CLOUD,
-            disconnected: PORT_POINT_CLOUD_DISCONNECTED,
-            hover_halo: PORT_POINT_CLOUD_HOVER_HALO,
-            wire_glow: PORT_POINT_CLOUD_WIRE_GLOW,
-        },
-        combob_workflow::PortType::Table => PortColors {
-            normal: PORT_TABLE,
-            disconnected: PORT_TABLE_DISCONNECTED,
-            hover_halo: PORT_TABLE_HOVER_HALO,
-            wire_glow: PORT_TABLE_WIRE_GLOW,
-        },
-        combob_workflow::PortType::Metrics => PortColors {
-            normal: PORT_METRICS,
-            disconnected: PORT_METRICS_DISCONNECTED,
-            hover_halo: PORT_METRICS_HOVER_HALO,
-            wire_glow: PORT_METRICS_WIRE_GLOW,
-        },
-        combob_workflow::PortType::Any => PortColors {
-            normal: PORT_ANY,
-            disconnected: PORT_ANY_DISCONNECTED,
-            hover_halo: PORT_ANY_HOVER_HALO,
-            wire_glow: PORT_ANY_WIRE_GLOW,
-        },
+    /// Port accent colors by [`combob_workflow::PortType`].
+    pub const fn port_colors(&self, kind: combob_workflow::PortType) -> PortColors {
+        match kind {
+            combob_workflow::PortType::Image => self.port_image,
+            combob_workflow::PortType::PointCloud => self.port_point_cloud,
+            combob_workflow::PortType::Table => self.port_table,
+            combob_workflow::PortType::Metrics => self.port_metrics,
+            combob_workflow::PortType::Any => self.port_any,
+        }
     }
 }
 
-/// Applies the theme to `context`. Call once when the context is created.
+/// Opacity used by egui when a native control is disabled.
+pub const CONTROL_DISABLED_ALPHA: f32 = 0.5;
+/// The neutral tint used by image controls that should preserve source pixels.
+pub const IMAGE_TINT: Color32 = Color32::WHITE;
+/// A fully transparent fill used by open paths.
+pub const TRANSPARENT: Color32 = Color32::TRANSPARENT;
+/// Fixed dark background for media viewports (2D image and 3D point-cloud canvases) so image
+/// contrast and point-cloud readability do not wash out in light mode.
+pub const VIEWPORT_BG: Color32 = DARK.canvas;
+/// Subtle checkerboard tile behind transparent image pixels inside a dark media viewport.
+pub const VIEWPORT_CHECKER_TILE: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 8);
+/// Fill inside an image ROI overlay painted on a media viewport.
+pub const VIEWPORT_ROI_FILL: Color32 = Color32::from_rgba_unmultiplied_const(43, 127, 255, 42);
+/// Border of an image ROI overlay painted on a media viewport.
+pub const VIEWPORT_ROI_STROKE: Color32 = Color32::from_rgb(43, 127, 255);
+/// Stroke and label color for image annotations painted on a media viewport.
+pub const VIEWPORT_ANNOTATION: Color32 = DARK.warning;
+
+/// Compact Mira corner radius for small elements such as checkboxes and badges (`rounded-sm`).
+pub const RADIUS_SM: CornerRadius = CornerRadius::same(4);
+/// Compact Mira corner radius for buttons, inputs, and menu items (`rounded-md`).
+pub const RADIUS_MD: CornerRadius = CornerRadius::same(6);
+/// Compact Mira corner radius for cards, popovers, menus, and workflow nodes (`rounded-lg`).
+pub const RADIUS_LG: CornerRadius = CornerRadius::same(8);
+/// Compact Mira corner radius for modal dialogs (`rounded-xl`).
+pub const RADIUS_XL: CornerRadius = CornerRadius::same(10);
+
+/// shadcn Neutral dark palette.
+pub const DARK: Palette = Palette {
+    canvas: Color32::from_rgb(10, 10, 10),
+    panel: Color32::from_rgb(20, 20, 20),
+    surface: Color32::from_rgb(28, 28, 28),
+    surface_hover: Color32::from_rgb(38, 38, 38),
+    input_bg: Color32::from_rgb(23, 23, 23),
+    popover: Color32::from_rgb(23, 23, 23),
+    muted: Color32::from_rgb(38, 38, 38),
+    control_disabled_fill: Color32::from_rgb(23, 23, 23),
+    node_header: Color32::from_rgb(31, 31, 31),
+    node_body: Color32::from_rgb(23, 23, 23),
+    border: Color32::from_rgb(41, 41, 41),
+    control_border: Color32::from_rgb(54, 54, 54),
+    control_border_hover: Color32::from_rgb(74, 74, 74),
+    ring: Color32::from_rgb(115, 115, 115),
+    grid: Color32::from_rgb(38, 38, 38),
+    wire_muted: Color32::from_rgba_unmultiplied_const(115, 115, 115, 180),
+    modal_backdrop: Color32::from_rgba_unmultiplied_const(0, 0, 0, 178),
+
+    text: Color32::from_rgb(250, 250, 250),
+    text_dim: Color32::from_rgb(161, 161, 161),
+    text_faint: Color32::from_rgb(115, 115, 115),
+    on_control_disabled: Color32::from_rgb(82, 82, 82),
+    text_result: Color32::from_rgb(161, 161, 161),
+    measurement_text: Color32::from_rgb(250, 250, 250),
+
+    accent: Color32::from_rgb(229, 229, 229),
+    accent_hover: Color32::from_rgb(212, 212, 212),
+    accent_pressed: Color32::from_rgb(189, 189, 189),
+    accent_track: Color32::from_rgb(229, 229, 229),
+    accent_dim: Color32::from_rgba_unmultiplied_const(229, 229, 229, 153),
+    accent_selection: Color32::from_rgba_unmultiplied_const(229, 229, 229, 56),
+    accent_tint: Color32::from_rgb(38, 38, 38),
+    accent_wash: Color32::from_rgba_unmultiplied_const(229, 229, 229, 20),
+    on_accent: Color32::from_rgb(23, 23, 23),
+
+    ok: Color32::from_rgb(0, 188, 125),
+    warning: Color32::from_rgb(255, 185, 0),
+    error: Color32::from_rgb(255, 100, 103),
+    live: Color32::from_rgb(255, 100, 103),
+
+    warning_wash: Color32::from_rgba_unmultiplied_const(255, 185, 0, 28),
+    error_wash: Color32::from_rgba_unmultiplied_const(255, 100, 103, 30),
+    live_fill: Color32::from_rgba_unmultiplied_const(255, 100, 103, 46),
+    live_fill_hover: Color32::from_rgba_unmultiplied_const(255, 100, 103, 72),
+    live_border: Color32::from_rgba_unmultiplied_const(255, 100, 103, 76),
+    ok_port_halo: Color32::from_rgba_unmultiplied_const(0, 188, 125, 56),
+
+    port_image: PortColors {
+        normal: Color32::from_rgb(43, 127, 255),
+        disconnected: Color32::from_rgba_unmultiplied_const(43, 127, 255, 145),
+        hover_halo: Color32::from_rgba_unmultiplied_const(43, 127, 255, 56),
+        wire_glow: Color32::from_rgba_unmultiplied_const(43, 127, 255, 64),
+    },
+    port_point_cloud: PortColors {
+        normal: Color32::from_rgb(194, 122, 255),
+        disconnected: Color32::from_rgba_unmultiplied_const(194, 122, 255, 145),
+        hover_halo: Color32::from_rgba_unmultiplied_const(194, 122, 255, 56),
+        wire_glow: Color32::from_rgba_unmultiplied_const(194, 122, 255, 64),
+    },
+    port_table: PortColors {
+        normal: Color32::from_rgb(0, 184, 219),
+        disconnected: Color32::from_rgba_unmultiplied_const(0, 184, 219, 145),
+        hover_halo: Color32::from_rgba_unmultiplied_const(0, 184, 219, 56),
+        wire_glow: Color32::from_rgba_unmultiplied_const(0, 184, 219, 64),
+    },
+    port_metrics: PortColors {
+        normal: Color32::from_rgb(0, 188, 125),
+        disconnected: Color32::from_rgba_unmultiplied_const(0, 188, 125, 145),
+        hover_halo: Color32::from_rgba_unmultiplied_const(0, 188, 125, 56),
+        wire_glow: Color32::from_rgba_unmultiplied_const(0, 188, 125, 64),
+    },
+    port_any: PortColors {
+        normal: Color32::from_rgb(161, 161, 161),
+        disconnected: Color32::from_rgba_unmultiplied_const(161, 161, 161, 145),
+        hover_halo: Color32::from_rgba_unmultiplied_const(161, 161, 161, 56),
+        wire_glow: Color32::from_rgba_unmultiplied_const(161, 161, 161, 64),
+    },
+
+    window_shadow: Shadow {
+        offset: [0, 8],
+        blur: 24,
+        spread: 0,
+        color: Color32::from_rgba_unmultiplied_const(0, 0, 0, 110),
+    },
+    popup_shadow: Shadow {
+        offset: [0, 4],
+        blur: 14,
+        spread: 0,
+        color: Color32::from_rgba_unmultiplied_const(0, 0, 0, 100),
+    },
+    node_shadow: Shadow {
+        offset: [0, 4],
+        blur: 14,
+        spread: 0,
+        color: Color32::from_rgba_unmultiplied_const(0, 0, 0, 96),
+    },
+    selected_node_shadow: Shadow {
+        offset: [0, 6],
+        blur: 22,
+        spread: 0,
+        color: Color32::from_rgba_unmultiplied_const(0, 0, 0, 130),
+    },
+};
+
+/// shadcn Neutral light palette.
+pub const LIGHT: Palette = Palette {
+    canvas: Color32::from_rgb(245, 245, 245),
+    panel: Color32::from_rgb(250, 250, 250),
+    surface: Color32::from_rgb(255, 255, 255),
+    surface_hover: Color32::from_rgb(242, 242, 242),
+    input_bg: Color32::from_rgb(255, 255, 255),
+    popover: Color32::from_rgb(255, 255, 255),
+    muted: Color32::from_rgb(238, 238, 238),
+    control_disabled_fill: Color32::from_rgb(245, 245, 245),
+    node_header: Color32::from_rgb(250, 250, 250),
+    node_body: Color32::from_rgb(255, 255, 255),
+    border: Color32::from_rgb(229, 229, 229),
+    control_border: Color32::from_rgb(220, 220, 220),
+    control_border_hover: Color32::from_rgb(196, 196, 196),
+    ring: Color32::from_rgb(161, 161, 161),
+    grid: Color32::from_rgb(212, 212, 212),
+    wire_muted: Color32::from_rgba_unmultiplied_const(161, 161, 161, 210),
+    modal_backdrop: Color32::from_rgba_unmultiplied_const(0, 0, 0, 115),
+
+    text: Color32::from_rgb(10, 10, 10),
+    text_dim: Color32::from_rgb(115, 115, 115),
+    text_faint: Color32::from_rgb(161, 161, 161),
+    on_control_disabled: Color32::from_rgb(163, 163, 163),
+    text_result: Color32::from_rgb(82, 82, 82),
+    measurement_text: Color32::from_rgb(10, 10, 10),
+
+    accent: Color32::from_rgb(23, 23, 23),
+    accent_hover: Color32::from_rgb(56, 56, 56),
+    accent_pressed: Color32::from_rgb(77, 77, 77),
+    accent_track: Color32::from_rgb(23, 23, 23),
+    accent_dim: Color32::from_rgba_unmultiplied_const(23, 23, 23, 140),
+    accent_selection: Color32::from_rgba_unmultiplied_const(23, 23, 23, 36),
+    accent_tint: Color32::from_rgb(239, 239, 239),
+    accent_wash: Color32::from_rgba_unmultiplied_const(23, 23, 23, 16),
+    on_accent: Color32::from_rgb(250, 250, 250),
+
+    ok: Color32::from_rgb(0, 130, 54),
+    warning: Color32::from_rgb(166, 95, 0),
+    error: Color32::from_rgb(231, 0, 11),
+    live: Color32::from_rgb(231, 0, 11),
+
+    warning_wash: Color32::from_rgba_unmultiplied_const(245, 158, 11, 28),
+    error_wash: Color32::from_rgba_unmultiplied_const(231, 0, 11, 22),
+    live_fill: Color32::from_rgba_unmultiplied_const(231, 0, 11, 26),
+    live_fill_hover: Color32::from_rgba_unmultiplied_const(231, 0, 11, 48),
+    live_border: Color32::from_rgba_unmultiplied_const(231, 0, 11, 64),
+    ok_port_halo: Color32::from_rgba_unmultiplied_const(0, 130, 54, 46),
+
+    port_image: PortColors {
+        normal: Color32::from_rgb(21, 93, 252),
+        disconnected: Color32::from_rgba_unmultiplied_const(21, 93, 252, 145),
+        hover_halo: Color32::from_rgba_unmultiplied_const(21, 93, 252, 46),
+        wire_glow: Color32::from_rgba_unmultiplied_const(21, 93, 252, 52),
+    },
+    port_point_cloud: PortColors {
+        normal: Color32::from_rgb(152, 16, 250),
+        disconnected: Color32::from_rgba_unmultiplied_const(152, 16, 250, 145),
+        hover_halo: Color32::from_rgba_unmultiplied_const(152, 16, 250, 46),
+        wire_glow: Color32::from_rgba_unmultiplied_const(152, 16, 250, 52),
+    },
+    port_table: PortColors {
+        normal: Color32::from_rgb(0, 117, 149),
+        disconnected: Color32::from_rgba_unmultiplied_const(0, 117, 149, 145),
+        hover_halo: Color32::from_rgba_unmultiplied_const(0, 117, 149, 46),
+        wire_glow: Color32::from_rgba_unmultiplied_const(0, 117, 149, 52),
+    },
+    port_metrics: PortColors {
+        normal: Color32::from_rgb(0, 130, 54),
+        disconnected: Color32::from_rgba_unmultiplied_const(0, 130, 54, 145),
+        hover_halo: Color32::from_rgba_unmultiplied_const(0, 130, 54, 46),
+        wire_glow: Color32::from_rgba_unmultiplied_const(0, 130, 54, 52),
+    },
+    port_any: PortColors {
+        normal: Color32::from_rgb(115, 115, 115),
+        disconnected: Color32::from_rgba_unmultiplied_const(115, 115, 115, 145),
+        hover_halo: Color32::from_rgba_unmultiplied_const(115, 115, 115, 46),
+        wire_glow: Color32::from_rgba_unmultiplied_const(115, 115, 115, 52),
+    },
+
+    window_shadow: Shadow {
+        offset: [0, 6],
+        blur: 18,
+        spread: 0,
+        color: Color32::from_rgba_unmultiplied_const(0, 0, 0, 28),
+    },
+    popup_shadow: Shadow {
+        offset: [0, 4],
+        blur: 12,
+        spread: 0,
+        color: Color32::from_rgba_unmultiplied_const(0, 0, 0, 22),
+    },
+    node_shadow: Shadow {
+        offset: [0, 2],
+        blur: 8,
+        spread: 0,
+        color: Color32::from_rgba_unmultiplied_const(0, 0, 0, 18),
+    },
+    selected_node_shadow: Shadow {
+        offset: [0, 4],
+        blur: 14,
+        spread: 0,
+        color: Color32::from_rgba_unmultiplied_const(0, 0, 0, 32),
+    },
+};
+
+/// The active [`Palette`] for [`ThemeMode::current`].
+pub fn palette() -> &'static Palette {
+    Palette::for_mode(ThemeMode::current())
+}
+
+/// Port accent colors for [`ThemeMode::current`].
+pub fn port_colors(kind: combob_workflow::PortType) -> PortColors {
+    palette().port_colors(kind)
+}
+
+/// Configures both dark and light shadcn Mira styles on `context`, disables egui animations, and
+/// activates [`ThemeMode::current`]. Call once when the context is created.
 pub fn apply(context: &Context) {
-    context.set_theme(egui::Theme::Dark);
-    context.all_styles_mut(|style| {
-        style.text_styles = [
-            (
-                TextStyle::Heading,
-                FontId::new(18.0, FontFamily::Proportional),
-            ),
-            (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
-            (
-                TextStyle::Button,
-                FontId::new(14.0, FontFamily::Proportional),
-            ),
-            (
-                TextStyle::Small,
-                FontId::new(12.0, FontFamily::Proportional),
-            ),
-            (
-                TextStyle::Monospace,
-                FontId::new(13.0, FontFamily::Monospace),
-            ),
-        ]
-        .into();
-        style.spacing.item_spacing = Vec2::new(8.0, 6.0);
-        style.spacing.button_padding = Vec2::new(12.0, 6.0);
-        style.spacing.interact_size = Vec2::new(36.0, 28.0);
-        style.spacing.window_margin = Margin::same(14);
-        style.spacing.menu_margin = Margin::same(8);
-        style.spacing.combo_width = 96.0;
-        style.spacing.scroll.bar_width = 6.0;
-        style.spacing.scroll.floating_width = 4.0;
-        style.spacing.scroll.floating_allocated_width = 12.0;
-        style.interaction.selectable_labels = true;
-
-        let radius = CornerRadius::ZERO;
-        let visuals = &mut style.visuals;
-        visuals.dark_mode = true;
-        visuals.override_text_color = Some(TEXT);
-        visuals.weak_text_color = Some(TEXT_FAINT);
-        visuals.panel_fill = PANEL;
-        visuals.window_fill = SURFACE;
-        visuals.extreme_bg_color = CANVAS;
-        visuals.faint_bg_color = SURFACE;
-        visuals.text_edit_bg_color = Some(CANVAS);
-        visuals.code.bg_color = SURFACE;
-        visuals.code.stroke = Stroke::NONE;
-        visuals.code.text_color = None;
-        visuals.code.corner_radius = radius;
-        visuals.code.margin = Margin::ZERO;
-        visuals.grid.striped = false;
-        visuals.table.striped = false;
-        visuals.warn_fg_color = WARNING;
-        visuals.error_fg_color = ERROR;
-        visuals.disabled_alpha = CONTROL_DISABLED_ALPHA;
-        visuals.window_stroke = Stroke::NONE;
-        visuals.window_corner_radius = radius;
-        visuals.menu_corner_radius = radius;
-        visuals.window_shadow = WINDOW_SHADOW;
-        visuals.popup_shadow = POPUP_SHADOW;
-        visuals.hyperlink_color = ACCENT;
-        visuals.selection.bg_fill = ACCENT_SELECTION;
-        visuals.selection.stroke = stroke(1.0, ACCENT);
-        visuals.slider_trailing_fill = true;
-
-        let widgets = &mut visuals.widgets;
-        widgets.noninteractive.bg_fill = PANEL;
-        widgets.noninteractive.weak_bg_fill = PANEL;
-        widgets.noninteractive.bg_stroke = stroke(1.0, BORDER);
-        widgets.noninteractive.fg_stroke = stroke(1.0, TEXT_DIM);
-        widgets.noninteractive.corner_radius = radius;
-
-        widgets.inactive.bg_fill = SURFACE;
-        widgets.inactive.weak_bg_fill = SURFACE;
-        widgets.inactive.bg_stroke = stroke(1.0, CONTROL_BORDER);
-        widgets.inactive.fg_stroke = stroke(1.0, TEXT);
-        widgets.inactive.corner_radius = radius;
-
-        widgets.hovered.bg_fill = SURFACE_HOVER;
-        widgets.hovered.weak_bg_fill = SURFACE_HOVER;
-        widgets.hovered.bg_stroke = stroke(1.0, CONTROL_BORDER_HOVER);
-        widgets.hovered.fg_stroke = stroke(1.5, TEXT);
-        widgets.hovered.corner_radius = radius;
-        widgets.hovered.expansion = 0.0;
-
-        widgets.active.bg_fill = SURFACE_HOVER;
-        widgets.active.weak_bg_fill = SURFACE_HOVER;
-        widgets.active.bg_stroke = stroke(1.0, ACCENT);
-        widgets.active.fg_stroke = stroke(1.5, TEXT);
-        widgets.active.corner_radius = radius;
-        widgets.active.expansion = 0.0;
-
-        widgets.open.bg_fill = SURFACE_HOVER;
-        widgets.open.weak_bg_fill = SURFACE_HOVER;
-        widgets.open.bg_stroke = stroke(1.0, ACCENT);
-        widgets.open.fg_stroke = stroke(1.0, TEXT);
-        widgets.open.corner_radius = radius;
+    context.style_mut_of(egui::Theme::Dark, |style| {
+        configure_style(style, ThemeMode::Dark, &DARK);
     });
+    context.style_mut_of(egui::Theme::Light, |style| {
+        configure_style(style, ThemeMode::Light, &LIGHT);
+    });
+    context.set_theme(ThemeMode::current().egui_theme());
+}
+
+/// Switches both the process-wide palette and `context`'s active egui theme to `mode`.
+pub fn set_mode(context: &Context, mode: ThemeMode) {
+    mode.set();
+    context.set_theme(mode.egui_theme());
 }
 
 /// A stroke `width` points wide. Takes an `f32` so a float literal at the call site is not
 /// ambiguous.
 pub fn stroke(width: f32, color: Color32) -> Stroke {
     Stroke::new(width, color)
+}
+
+fn configure_style(style: &mut egui::Style, mode: ThemeMode, p: &Palette) {
+    style.text_styles = [
+        (
+            TextStyle::Heading,
+            FontId::new(15.0, FontFamily::Proportional),
+        ),
+        (TextStyle::Body, FontId::new(12.5, FontFamily::Proportional)),
+        (
+            TextStyle::Button,
+            FontId::new(12.5, FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Small,
+            FontId::new(11.0, FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Monospace,
+            FontId::new(12.0, FontFamily::Monospace),
+        ),
+    ]
+    .into();
+
+    style.animation_time = 0.0;
+    style.scroll_animation = ScrollAnimation::none();
+
+    style.spacing.item_spacing = Vec2::new(6.0, 5.0);
+    style.spacing.button_padding = Vec2::new(10.0, 4.0);
+    style.spacing.interact_size = Vec2::new(32.0, 26.0);
+    style.spacing.window_margin = Margin::same(12);
+    style.spacing.menu_margin = Margin::same(4);
+    style.spacing.combo_width = 96.0;
+    style.spacing.scroll.bar_width = 6.0;
+    style.spacing.scroll.floating_width = 4.0;
+    style.spacing.scroll.floating_allocated_width = 10.0;
+    style.interaction.selectable_labels = true;
+
+    let visuals = &mut style.visuals;
+    visuals.dark_mode = mode == ThemeMode::Dark;
+    visuals.override_text_color = Some(p.text);
+    visuals.weak_text_color = Some(p.text_faint);
+    visuals.panel_fill = p.panel;
+    visuals.window_fill = p.popover;
+    visuals.extreme_bg_color = p.input_bg;
+    visuals.faint_bg_color = p.surface;
+    visuals.text_edit_bg_color = Some(p.input_bg);
+    visuals.code.bg_color = p.muted;
+    visuals.code.stroke = stroke(1.0, p.border);
+    visuals.code.text_color = None;
+    visuals.code.corner_radius = RADIUS_SM;
+    visuals.code.margin = Margin::symmetric(4, 2);
+    visuals.grid.striped = false;
+    visuals.table.striped = false;
+    visuals.warn_fg_color = p.warning;
+    visuals.error_fg_color = p.error;
+    visuals.disabled_alpha = CONTROL_DISABLED_ALPHA;
+    visuals.window_stroke = stroke(1.0, p.border);
+    visuals.window_corner_radius = RADIUS_LG;
+    visuals.menu_corner_radius = RADIUS_LG;
+    visuals.window_shadow = p.window_shadow;
+    visuals.popup_shadow = p.popup_shadow;
+    visuals.hyperlink_color = p.text;
+    visuals.selection.bg_fill = p.accent_selection;
+    visuals.selection.stroke = stroke(1.0, p.text);
+    visuals.slider_trailing_fill = true;
+
+    let widgets = &mut visuals.widgets;
+    widgets.noninteractive.bg_fill = p.panel;
+    widgets.noninteractive.weak_bg_fill = p.panel;
+    widgets.noninteractive.bg_stroke = stroke(1.0, p.border);
+    widgets.noninteractive.fg_stroke = stroke(1.0, p.text_dim);
+    widgets.noninteractive.corner_radius = RADIUS_MD;
+
+    widgets.inactive.bg_fill = p.surface;
+    widgets.inactive.weak_bg_fill = p.surface;
+    widgets.inactive.bg_stroke = stroke(1.0, p.control_border);
+    widgets.inactive.fg_stroke = stroke(1.0, p.text);
+    widgets.inactive.corner_radius = RADIUS_MD;
+
+    widgets.hovered.bg_fill = p.surface_hover;
+    widgets.hovered.weak_bg_fill = p.surface_hover;
+    widgets.hovered.bg_stroke = stroke(1.0, p.control_border_hover);
+    widgets.hovered.fg_stroke = stroke(1.2, p.text);
+    widgets.hovered.corner_radius = RADIUS_MD;
+    widgets.hovered.expansion = 0.0;
+
+    widgets.active.bg_fill = p.surface_hover;
+    widgets.active.weak_bg_fill = p.surface_hover;
+    widgets.active.bg_stroke = stroke(1.0, p.ring);
+    widgets.active.fg_stroke = stroke(1.2, p.text);
+    widgets.active.corner_radius = RADIUS_MD;
+    widgets.active.expansion = 0.0;
+
+    widgets.open.bg_fill = p.surface_hover;
+    widgets.open.weak_bg_fill = p.surface_hover;
+    widgets.open.bg_stroke = stroke(1.0, p.ring);
+    widgets.open.fg_stroke = stroke(1.0, p.text);
+    widgets.open.corner_radius = RADIUS_MD;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_mode_parses_and_toggles() {
+        assert_eq!(ThemeMode::parse("dark"), Some(ThemeMode::Dark));
+        assert_eq!(ThemeMode::parse("LIGHT"), Some(ThemeMode::Light));
+        assert_eq!(ThemeMode::parse("unknown"), None);
+        assert_eq!(ThemeMode::from_config(None), ThemeMode::Dark);
+        assert_eq!(ThemeMode::from_config(Some("light")), ThemeMode::Light);
+        assert_eq!(ThemeMode::Dark.toggled(), ThemeMode::Light);
+        assert_eq!(ThemeMode::Light.toggled(), ThemeMode::Dark);
+        assert_eq!(ThemeMode::Dark.config_name(), "dark");
+        assert_eq!(ThemeMode::Light.config_name(), "light");
+    }
+
+    #[test]
+    fn apply_disables_animations_and_configures_both_themes() {
+        let context = Context::default();
+        apply(&context);
+
+        let dark = context.style_of(egui::Theme::Dark);
+        let light = context.style_of(egui::Theme::Light);
+
+        assert_eq!(dark.animation_time, 0.0);
+        assert_eq!(light.animation_time, 0.0);
+        assert_eq!(dark.scroll_animation, ScrollAnimation::none());
+        assert_eq!(light.scroll_animation, ScrollAnimation::none());
+
+        assert!(dark.visuals.dark_mode);
+        assert!(!light.visuals.dark_mode);
+        assert_eq!(dark.visuals.panel_fill, DARK.panel);
+        assert_eq!(light.visuals.panel_fill, LIGHT.panel);
+        assert_ne!(dark.visuals.panel_fill, light.visuals.panel_fill);
+    }
 }

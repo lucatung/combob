@@ -6,8 +6,8 @@ use combob_utils::i18n::{LocalizedDynamicText, localized};
 use combob_workflow::{ParamDef, ParamKind, ParamValue, PathKind};
 use egui::epaint::CubicBezierShape;
 use egui::{
-    Align, Color32, DragValue, FontId, Layout, Painter, Rect, Response, Sense, Shape, Stroke,
-    TextEdit, Ui, Vec2, pos2, vec2,
+    Align, Color32, CornerRadius, DragValue, FontId, Layout, Painter, Rect, Response, Sense, Shape,
+    Stroke, TextEdit, Ui, Vec2, pos2, vec2,
 };
 
 use super::theme;
@@ -27,6 +27,8 @@ pub enum Icon {
     Save,
     SaveAs,
     Settings,
+    Sun,
+    Moon,
 }
 
 /// How a [`ToolButton`] is colored: `Primary` fills with the accent, `Live` tints with the live
@@ -84,16 +86,17 @@ impl<'a> ToolButton<'a> {
     }
 
     pub fn show(self, ui: &mut Ui) -> Response {
-        let font = FontId::proportional(14.0);
+        let palette = theme::palette();
+        let font = FontId::proportional(12.5);
         let galley = (!self.label.is_empty()).then(|| {
             ui.painter()
-                .layout_no_wrap(self.label.to_owned(), font, theme::MEASUREMENT_TEXT)
+                .layout_no_wrap(self.label.to_owned(), font, palette.measurement_text)
         });
-        let icon_size = 14.0;
-        let padding = 12.0;
-        let gap = if galley.is_some() { 8.0 } else { 0.0 };
+        let icon_size = 13.0;
+        let padding = 9.0;
+        let gap = if galley.is_some() { 6.0 } else { 0.0 };
         let text_width = galley.as_ref().map_or(0.0, |galley| galley.size().x);
-        let size = vec2(padding * 2.0 + icon_size + gap + text_width, 32.0);
+        let size = vec2(padding * 2.0 + icon_size + gap + text_width, 28.0);
         let sense = if self.enabled {
             Sense::click()
         } else {
@@ -106,69 +109,73 @@ impl<'a> ToolButton<'a> {
             let (fill, text, border) = match (self.kind, self.enabled, self.busy) {
                 (kind, _, true) => (
                     if kind == ButtonKind::Live {
-                        theme::LIVE_FILL
+                        palette.live_fill
                     } else {
-                        theme::ACCENT
+                        palette.accent
                     },
                     if kind == ButtonKind::Live {
-                        theme::LIVE
+                        palette.live
                     } else {
-                        theme::ON_ACCENT
+                        palette.on_accent
                     },
-                    Stroke::NONE,
+                    if kind == ButtonKind::Live {
+                        theme::stroke(1.0, palette.live_border)
+                    } else {
+                        Stroke::NONE
+                    },
                 ),
                 (_, false, false) => (
-                    theme::CONTROL_DISABLED_FILL,
-                    theme::ON_CONTROL_DISABLED,
-                    Stroke::NONE,
+                    palette.control_disabled_fill,
+                    palette.on_control_disabled,
+                    theme::stroke(1.0, palette.border),
                 ),
                 (ButtonKind::Primary, true, false) => {
                     let fill = if pressed {
-                        theme::ACCENT_PRESSED
+                        palette.accent_pressed
                     } else if hovered {
-                        theme::ACCENT_HOVER
+                        palette.accent_hover
                     } else {
-                        theme::ACCENT
+                        palette.accent
                     };
-                    (fill, theme::ON_ACCENT, Stroke::NONE)
+                    (fill, palette.on_accent, Stroke::NONE)
                 }
                 (ButtonKind::Live, true, false) => {
                     let fill = if hovered {
-                        theme::LIVE_FILL_HOVER
+                        palette.live_fill_hover
                     } else {
-                        theme::LIVE_FILL
+                        palette.live_fill
                     };
-                    (fill, theme::LIVE, Stroke::NONE)
+                    (fill, palette.live, theme::stroke(1.0, palette.live_border))
                 }
                 (ButtonKind::Secondary, true, false) => {
                     let fill = if pressed || hovered {
-                        theme::SURFACE_HOVER
+                        palette.surface_hover
                     } else {
-                        theme::SURFACE
+                        palette.surface
                     };
                     let border_color = if response.has_focus() {
-                        theme::ACCENT
+                        palette.ring
                     } else if hovered {
-                        theme::CONTROL_BORDER_HOVER
+                        palette.control_border_hover
                     } else {
-                        theme::CONTROL_BORDER
+                        palette.control_border
                     };
-                    (fill, theme::TEXT, theme::stroke(1.0, border_color))
+                    (fill, palette.text, theme::stroke(1.0, border_color))
                 }
             };
             let painter = ui.painter();
-            painter.rect_filled(rect, 0.0, fill);
+            painter.rect_filled(rect, theme::RADIUS_MD, fill);
             if border != Stroke::NONE {
-                painter.rect_stroke(rect, 0.0, border, egui::StrokeKind::Inside);
+                painter.rect_stroke(rect, theme::RADIUS_MD, border, egui::StrokeKind::Inside);
             }
             let icon_rect = Rect::from_center_size(
                 pos2(rect.min.x + padding + icon_size / 2.0, rect.center().y),
                 Vec2::splat(icon_size),
             );
             if self.busy {
-                let spinner_rect = Rect::from_center_size(rect.center(), Vec2::splat(18.0));
+                let spinner_rect = Rect::from_center_size(rect.center(), Vec2::splat(15.0));
                 egui::Spinner::new()
-                    .size(18.0)
+                    .size(15.0)
                     .color(text)
                     .paint_at(ui, spinner_rect);
             } else {
@@ -188,7 +195,8 @@ impl<'a> ToolButton<'a> {
 
 /// An on/off switch that flips `value` when clicked.
 pub fn toggle(ui: &mut Ui, value: &mut bool) -> Response {
-    let size = vec2(34.0, 18.0);
+    let palette = theme::palette();
+    let size = vec2(32.0, 18.0);
     let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
     if response.clicked() {
         *value = !*value;
@@ -196,24 +204,33 @@ pub fn toggle(ui: &mut Ui, value: &mut bool) -> Response {
     }
     let progress = ui.ctx().animate_bool_responsive(response.id, *value);
     let track = if *value {
-        theme::ACCENT_TRACK
+        palette.accent_track
     } else {
-        theme::SURFACE_HOVER
+        palette.muted
     };
+    let track_radius = CornerRadius::same(9);
     let painter = ui.painter();
-    painter.rect_filled(rect, 0.0, track);
-    let knob = 12.0;
+    painter.rect_filled(rect, track_radius, track);
+    if !*value {
+        painter.rect_stroke(
+            rect,
+            track_radius,
+            theme::stroke(1.0, palette.control_border),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let knob = 14.0;
     let x = egui::lerp(
-        (rect.min.x + 3.0 + knob / 2.0)..=(rect.max.x - 3.0 - knob / 2.0),
+        (rect.min.x + 2.0 + knob / 2.0)..=(rect.max.x - 2.0 - knob / 2.0),
         progress,
     );
-    painter.rect_filled(
-        Rect::from_center_size(pos2(x, rect.center().y), Vec2::splat(knob)),
-        0.0,
+    painter.circle_filled(
+        pos2(x, rect.center().y),
+        knob / 2.0,
         if *value {
-            theme::ON_ACCENT
+            palette.on_accent
         } else {
-            theme::TEXT_DIM
+            palette.surface
         },
     );
     response
@@ -350,7 +367,6 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         }
         Icon::Settings => {
             let tooth = r * 0.24;
-            painter.circle_filled(c, r * 0.4, theme::PANEL);
             painter.circle_stroke(c, r * 0.4, stroke);
             painter.circle_stroke(c, r * 0.12, stroke);
             for index in 0..8 {
@@ -361,6 +377,43 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                     stroke,
                 );
             }
+        }
+        Icon::Sun => {
+            painter.circle_stroke(c, r * 0.4, stroke);
+            for index in 0..8 {
+                let angle = index as f32 * std::f32::consts::TAU / 8.0;
+                let direction = vec2(angle.cos(), angle.sin());
+                painter.line_segment([c + direction * r * 0.66, c + direction * r * 0.9], stroke);
+            }
+        }
+        Icon::Moon => {
+            let outer_r = r * 0.85;
+            let inner_r = r * 0.68;
+            let offset = vec2(r * 0.45, -r * 0.45);
+            let dist = offset.length();
+            let axis = -std::f32::consts::FRAC_PI_4;
+            let outer_half = ((outer_r * outer_r + dist * dist - inner_r * inner_r)
+                / (2.0 * outer_r * dist))
+                .clamp(-1.0, 1.0)
+                .acos();
+            let start = axis + outer_half;
+            let end = axis + std::f32::consts::TAU - outer_half;
+            let mut points = Vec::with_capacity(20);
+            for step in 0..=10 {
+                let angle = egui::lerp(start..=end, step as f32 / 10.0);
+                points.push(c + vec2(angle.cos(), angle.sin()) * outer_r);
+            }
+            let inner_center = c + offset;
+            let inner_start = (points[10] - inner_center).angle();
+            let mut inner_end = (points[0] - inner_center).angle();
+            if inner_end > inner_start {
+                inner_end -= std::f32::consts::TAU;
+            }
+            for step in 1..8 {
+                let angle = egui::lerp(inner_start..=inner_end, step as f32 / 8.0);
+                points.push(inner_center + vec2(angle.cos(), angle.sin()) * inner_r);
+            }
+            painter.add(Shape::closed_line(points, stroke));
         }
     }
 }
@@ -380,16 +433,17 @@ pub fn param_row(
     value: &ParamValue,
     picker_busy: bool,
 ) -> ParamEdit {
+    let palette = theme::palette();
     let mut edit = ParamEdit::default();
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(
-            vec2(86.0, 24.0),
+            vec2(86.0, 22.0),
             Layout::left_to_right(Align::Center),
             |ui| {
                 let label = (definition.label).render();
                 let description = (definition.description).render();
                 ui.add(
-                    egui::Label::new(egui::RichText::new(label).color(theme::TEXT_DIM)).truncate(),
+                    egui::Label::new(egui::RichText::new(label).color(palette.text_dim)).truncate(),
                 )
                 .on_hover_text(description);
             },
@@ -515,7 +569,7 @@ fn param_control(
                                 .render()
                                 .to_owned(),
                             )
-                            .color(theme::ERROR),
+                            .color(theme::palette().error),
                         );
                     } else if options.is_empty() {
                         ui.label(
@@ -523,7 +577,7 @@ fn param_control(
                                 "No serial ports detected.",
                                 "未检测到串口。"
                             ))
-                            .color(theme::ERROR),
+                            .color(theme::palette().error),
                         );
                     }
                     if !options.is_empty() {
@@ -610,7 +664,7 @@ fn param_control(
             }
         }
         _ => {
-            ui.colored_label(theme::ERROR, localized!("unsupported", "不支持"));
+            ui.colored_label(theme::palette().error, localized!("unsupported", "不支持"));
             ParamEdit::default()
         }
     }
@@ -632,7 +686,7 @@ pub fn section_title(ui: &mut Ui, title: &str) {
         egui::RichText::new(title.to_uppercase())
             .small()
             .strong()
-            .color(theme::TEXT_FAINT),
+            .color(theme::palette().text_dim),
     );
     ui.add_space(2.0);
 }
@@ -644,14 +698,23 @@ pub fn segmented<T: Copy + PartialEq>(
     current: &mut T,
     options: &[(T, &str)],
 ) -> bool {
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, theme::SURFACE);
-    let segment = rect.width() / options.len() as f32;
+    let palette = theme::palette();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, theme::RADIUS_LG, palette.muted);
+    ui.painter().rect_stroke(
+        rect,
+        theme::RADIUS_LG,
+        theme::stroke(1.0, palette.border),
+        egui::StrokeKind::Inside,
+    );
+    let inner = rect.shrink(3.0);
+    let segment = inner.width() / options.len() as f32;
     let mut changed = false;
     for (index, (value, label)) in options.iter().enumerate() {
         let cell = Rect::from_min_size(
-            pos2(rect.min.x + segment * index as f32, rect.min.y),
-            vec2(segment, rect.height()),
+            pos2(inner.min.x + segment * index as f32, inner.min.y),
+            vec2(segment, inner.height()),
         );
         let response = ui.interact(cell, ui.scope_id().with(("segment", index)), Sense::click());
         if response.clicked() && *current != *value {
@@ -659,25 +722,28 @@ pub fn segmented<T: Copy + PartialEq>(
             changed = true;
         }
         let selected = *current == *value;
-        if selected || response.hovered() {
-            ui.painter().rect_filled(cell, 0.0, theme::SURFACE_HOVER);
-        }
         if selected {
-            ui.painter().rect_filled(
-                Rect::from_min_max(pos2(cell.min.x, cell.max.y - 1.0), cell.max),
-                0.0,
-                theme::TEXT,
+            ui.painter()
+                .rect_filled(cell, theme::RADIUS_MD, palette.surface);
+            ui.painter().rect_stroke(
+                cell,
+                theme::RADIUS_MD,
+                theme::stroke(1.0, palette.border),
+                egui::StrokeKind::Inside,
             );
+        } else if response.hovered() {
+            ui.painter()
+                .rect_filled(cell, theme::RADIUS_MD, palette.surface_hover);
         }
         ui.painter().text(
             cell.center(),
             egui::Align2::CENTER_CENTER,
             *label,
-            FontId::proportional(14.0),
+            FontId::proportional(12.5),
             if selected {
-                theme::TEXT
+                palette.text
             } else {
-                theme::TEXT_DIM
+                palette.text_dim
             },
         );
     }

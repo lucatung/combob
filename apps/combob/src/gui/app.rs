@@ -42,6 +42,7 @@ pub(crate) struct App {
     window: Option<WindowState>,
     workspace: Workspace,
     title: String,
+    applied_theme: theme::ThemeMode,
     repaint_pending: Arc<AtomicBool>,
     next_repaint: Option<Instant>,
     smoke: bool,
@@ -65,6 +66,7 @@ impl App {
             window: None,
             workspace,
             title: String::new(),
+            applied_theme: theme::ThemeMode::current(),
             repaint_pending,
             next_repaint: None,
             smoke,
@@ -117,6 +119,12 @@ impl App {
         if title != self.title {
             window.set_title(&title);
             self.title = title;
+        }
+        let current_theme = theme::ThemeMode::current();
+        if current_theme != self.applied_theme {
+            window.set_theme(Some(current_theme.winit_theme()));
+            self.applied_theme = current_theme;
+            context.request_repaint();
         }
         // The loop sleeps between events, so keep requesting frames while something changes
         // without input: a streaming turn or the smoke test.
@@ -175,13 +183,15 @@ impl ApplicationHandler<UserEvent> for App {
         if self.window.is_some() {
             return;
         }
+        let current_theme = theme::ThemeMode::current();
+        self.applied_theme = current_theme;
         let result = (|| -> Result<WindowState, Box<dyn Error>> {
             let window = Arc::new(
                 event_loop.create_window(
                     Window::default_attributes()
                         .with_title("Combo-B")
                         .with_window_icon(icon::window_icon())
-                        .with_theme(Some(winit::window::Theme::Dark))
+                        .with_theme(Some(current_theme.winit_theme()))
                         .with_inner_size(window_size(event_loop)),
                 )?,
             );

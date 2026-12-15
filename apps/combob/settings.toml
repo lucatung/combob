@@ -14,6 +14,10 @@
 default_provider = "ollama"
 # Initial UI language: "en" or "zh".
 language = "en"
+# Initial UI theme: "dark" or "light".
+theme = "dark"
+# Whether to show the frame rate in the status bar.
+show_fps = false
 
 [agent]
 # Maximum model calls per turn (including repair calls).

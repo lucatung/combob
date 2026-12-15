@@ -195,17 +195,17 @@ impl Workspace {
         }
 
         Panel::top("toolbar")
-            .frame(panel_frame(Margin::symmetric(16, 10)))
-            .show_separator_line(false)
+            .frame(panel_frame(Margin::symmetric(12, 6)))
+            .show_separator_line(true)
             .show(ui, |ui| self.toolbar(ui));
         Panel::bottom("status")
-            .frame(panel_frame(Margin::symmetric(16, 6)))
-            .show_separator_line(false)
+            .frame(panel_frame(Margin::symmetric(12, 4)))
+            .show_separator_line(true)
             .show(ui, |ui| self.status_bar(ui, adapter));
         Panel::left("palette")
-            .frame(panel_frame(Margin::symmetric(12, 8)))
-            .show_separator_line(false)
-            .exact_size(244.0)
+            .frame(panel_frame(Margin::symmetric(10, 8)))
+            .show_separator_line(true)
+            .exact_size(240.0)
             .resizable(false)
             .show(ui, |ui| {
                 if let Some(operator) = self.palette.show(ui) {
@@ -214,14 +214,14 @@ impl Workspace {
                 }
             });
         Panel::right("side")
-            .frame(panel_frame(Margin::symmetric(14, 10)))
-            .show_separator_line(false)
-            .default_size(368.0)
+            .frame(panel_frame(Margin::symmetric(12, 8)))
+            .show_separator_line(true)
+            .default_size(360.0)
             .size_range(300.0..=620.0)
             .resizable(true)
             .show(ui, |ui| self.side_panel(ui));
         CentralPanel::default()
-            .frame(Frame::NONE.fill(theme::CANVAS))
+            .frame(Frame::NONE.fill(theme::palette().canvas))
             .show(ui, |ui| {
                 let notice = self.canvas.show(ui, &mut self.bench, &mut self.dialogs);
                 self.set_notice(notice);
@@ -233,6 +233,10 @@ impl Workspace {
                     _ => Language::English.set(),
                 }
             }
+            theme::set_mode(
+                &ctx,
+                theme::ThemeMode::from_config(config.app.theme.as_deref()),
+            );
             self.chat.host.update_config(config);
             self.set_notice(Some(localized!("Settings saved.", "设置已保存。").into()));
         }
@@ -339,7 +343,7 @@ impl Workspace {
 
     fn toolbar(&mut self, ui: &mut Ui) {
         let state = self.bench.state();
-        row(ui, 36.0, |ui| {
+        row(ui, 30.0, |ui| {
             let idle = !self.files.busy() && !self.dialogs.busy();
             let mut effect = None;
             if ToolButton::new(Icon::New, localized!("New", "新建"))
@@ -508,21 +512,25 @@ impl Workspace {
     }
 
     fn status_bar(&mut self, ui: &mut Ui, adapter: &str) {
-        row(ui, 26.0, |ui| {
-            let small = |text: String| RichText::new(text).small().color(theme::TEXT_DIM);
+        let palette = theme::palette();
+        let show_fps = self.settings.show_fps(self.chat.host.config().show_fps());
+        row(ui, 22.0, |ui| {
+            let small = |text: String| RichText::new(text).small().color(palette.text_dim);
             ui.label(small(adapter.to_owned()));
-            ui.label(small("·".into()));
-            ui.label(small(format!("{} fps", self.fps)));
+            if show_fps {
+                ui.label(small("·".into()));
+                ui.label(small(format!("{} fps", self.fps)));
+            }
             if let Some((message, _)) = &self.notice {
                 ui.label(small("·".into()));
-                ui.label(RichText::new(message).small().color(theme::WARNING));
+                ui.label(RichText::new(message).small().color(palette.warning));
             }
             if let Some(status) = &self.chat.status {
                 ui.label(small("·".into()));
                 ui.label(
                     RichText::new(status.render())
                         .small()
-                        .color(theme::TEXT_DIM),
+                        .color(palette.text_dim),
                 );
             }
         });
@@ -540,5 +548,7 @@ fn row(ui: &mut Ui, height: f32, add_contents: impl FnOnce(&mut Ui)) {
 }
 
 fn panel_frame(margin: Margin) -> Frame {
-    Frame::NONE.fill(theme::PANEL).inner_margin(margin)
+    Frame::NONE
+        .fill(theme::palette().panel)
+        .inner_margin(margin)
 }

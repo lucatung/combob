@@ -134,6 +134,7 @@ impl Chat {
                 "用高斯滤波模糊一张随机图像并运行",
             ),
         ];
+        let palette = theme::palette();
         ui.add_space(36.0);
         ui.vertical_centered(|ui| {
             ui.label(RichText::new(localized!("No conversation yet", "还没有对话")).heading());
@@ -143,7 +144,7 @@ impl Chat {
                         "Connect a model provider above to chat with the agent.",
                         "在上方连接模型服务商，即可与智能体对话。"
                     ))
-                    .color(theme::TEXT_DIM),
+                    .color(palette.text_dim),
                 );
                 return;
             }
@@ -152,12 +153,12 @@ impl Chat {
                     "Ask the agent to build or run a workflow.",
                     "让智能体搭建或运行工作流。"
                 ))
-                .color(theme::TEXT_DIM),
+                .color(palette.text_dim),
             );
-            ui.add_space(10.0);
+            ui.add_space(8.0);
             for example in EXAMPLES {
                 let prompt = (example).render();
-                let chip = egui::Button::new(RichText::new(prompt).color(theme::TEXT_DIM)).wrap();
+                let chip = egui::Button::new(RichText::new(prompt).color(palette.text_dim)).wrap();
                 if ui.add(chip).clicked() {
                     self.input = prompt.to_owned();
                 }
@@ -167,15 +168,17 @@ impl Chat {
 
     /// The session summary, and the provider and model pickers when unfolded.
     fn connection_card(&mut self, ui: &mut Ui) {
+        let palette = theme::palette();
         Frame::NONE
-            .fill(theme::SURFACE)
-            .inner_margin(Margin::same(12))
+            .fill(palette.surface)
+            .corner_radius(theme::RADIUS_LG)
+            .stroke(theme::stroke(1.0, palette.border))
+            .inner_margin(Margin::same(10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                // The card is as light as an ordinary button, so its buttons are inset darker.
                 let inactive = &mut ui.visuals_mut().widgets.inactive;
-                inactive.bg_fill = theme::CANVAS;
-                inactive.weak_bg_fill = theme::CANVAS;
+                inactive.bg_fill = palette.input_bg;
+                inactive.weak_bg_fill = palette.input_bg;
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let label = if self.settings_open {
@@ -189,15 +192,15 @@ impl Chat {
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                             let (summary, color) = match &self.connected {
                                 Some((provider, model)) => {
-                                    (format!("{provider} · {model}"), theme::OK)
+                                    (format!("{provider} · {model}"), palette.ok)
                                 }
                                 None => (
                                     localized!("Not connected", "未连接").into(),
-                                    theme::TEXT_FAINT,
+                                    palette.text_faint,
                                 ),
                             };
                             let (dot, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-                            ui.painter().circle_filled(dot.center(), 4.5, color);
+                            ui.painter().circle_filled(dot.center(), 4.0, color);
                             ui.add(egui::Label::new(RichText::new(summary).strong()).truncate());
                         });
                     });
@@ -282,7 +285,7 @@ impl Chat {
                     ui.label(
                         RichText::new(status.render())
                             .small()
-                            .color(theme::TEXT_FAINT),
+                            .color(theme::palette().text_faint),
                     );
                 }
             }
@@ -345,8 +348,9 @@ impl Chat {
                 ));
             }
         });
+        let palette = theme::palette();
         if self.connected.is_some() {
-            ui.label(RichText::new(self.host.provider_status.render()).color(theme::TEXT_DIM));
+            ui.label(RichText::new(self.host.provider_status.render()).color(palette.text_dim));
         }
         let note = match &self.connected {
             Some((choice, _)) => (connection_warning(*choice)).render(),
@@ -355,11 +359,12 @@ impl Chat {
                 "连接前处于离线状态。只有模型列表、检测和发送会联系服务商。"
             ),
         };
-        ui.label(RichText::new(note).small().color(theme::TEXT_FAINT));
+        ui.label(RichText::new(note).small().color(palette.text_faint));
     }
 
     /// The message box and the Send and Stop buttons. Enter sends and Shift+Enter adds a line.
     fn composer(&mut self, ui: &mut Ui) {
+        let palette = theme::palette();
         let input_id = egui::Id::unique("chat-composer");
         let can_send = self.host.session.is_some() && !self.host.busy();
         // The Enter press must be consumed before the text edit is added below: the multiline
@@ -368,8 +373,10 @@ impl Chat {
         let mut send =
             can_send && ui.memory(|memory| memory.has_focus(input_id)) && consume_submit_key(ui);
         Frame::NONE
-            .fill(theme::SURFACE)
-            .inner_margin(Margin::same(10))
+            .fill(palette.surface)
+            .corner_radius(theme::RADIUS_LG)
+            .stroke(theme::stroke(1.0, palette.control_border))
+            .inner_margin(Margin::same(8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.add(
@@ -387,19 +394,30 @@ impl Chat {
                             "Enter 发送 · Shift+Enter 换行"
                         ))
                         .small()
-                        .color(theme::TEXT_FAINT),
+                        .color(palette.text_faint),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if self.host.busy() {
                             let stop = egui::Button::new(
-                                RichText::new(localized!("Stop", "停止")).color(theme::ERROR),
-                            );
+                                RichText::new(localized!("Stop", "停止")).color(palette.live),
+                            )
+                            .fill(palette.live_fill)
+                            .stroke(theme::stroke(1.0, palette.live_border));
                             if ui.add(stop).clicked() {
                                 self.host.stop_turn();
                             }
-                            ui.add(egui::Spinner::new().size(18.0));
+                            ui.add(egui::Spinner::new().size(15.0));
                         } else {
-                            let button = egui::Button::new(localized!("Send", "发送"));
+                            let button = if can_send {
+                                egui::Button::new(
+                                    RichText::new(localized!("Send", "发送"))
+                                        .color(palette.on_accent),
+                                )
+                                .fill(palette.accent)
+                                .stroke(egui::Stroke::NONE)
+                            } else {
+                                egui::Button::new(localized!("Send", "发送"))
+                            };
                             if ui.add_enabled(can_send, button).clicked() {
                                 send = true;
                             }
@@ -422,7 +440,7 @@ impl Chat {
             ui.label(
                 RichText::new(status.render())
                     .small()
-                    .color(theme::TEXT_DIM),
+                    .color(palette.text_dim),
             );
         }
     }
@@ -478,7 +496,7 @@ fn transcript(ui: &mut Ui, conversation: &Conversation) {
                 "较早的对话已被裁剪。"
             ))
             .small()
-            .color(theme::TEXT_FAINT),
+            .color(theme::palette().text_faint),
         );
     }
     for turn in &conversation.turns {
@@ -487,17 +505,20 @@ fn transcript(ui: &mut Ui, conversation: &Conversation) {
 }
 
 fn transcript_turn(ui: &mut Ui, turn: &TurnRecord) {
+    let palette = theme::palette();
     for message in &turn.messages {
         transcript_message(ui, message);
     }
     if let Some(error) = &turn.error {
         let error = error.to_string();
         Frame::NONE
-            .fill(theme::ERROR_WASH)
+            .fill(palette.error_wash)
+            .corner_radius(theme::RADIUS_MD)
+            .stroke(theme::stroke(1.0, palette.live_border))
             .inner_margin(Margin::symmetric(10, 8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new(error).small().color(theme::ERROR));
+                ui.label(RichText::new(error).small().color(palette.error));
             });
         ui.add_space(8.0);
     } else if !turn.status.is_final() {
@@ -517,7 +538,7 @@ fn transcript_turn(ui: &mut Ui, turn: &TurnRecord) {
                     | TurnStatus::BudgetExceeded => "",
                 })
                 .small()
-                .color(theme::TEXT_DIM),
+                .color(palette.text_dim),
             );
         });
         ui.add_space(8.0);
@@ -525,6 +546,7 @@ fn transcript_turn(ui: &mut Ui, turn: &TurnRecord) {
 }
 
 fn transcript_message(ui: &mut Ui, message: &TranscriptMessage) {
+    let palette = theme::palette();
     let user = message.role == "user";
     if message.text.is_empty() && message.reasoning.is_empty() && message.actions.is_empty() {
         return;
@@ -539,13 +561,15 @@ fn transcript_message(ui: &mut Ui, message: &TranscriptMessage) {
         ui.set_max_width(width);
         if !message.text.is_empty() {
             let fill = if user {
-                theme::ACCENT_TINT
+                palette.accent_tint
             } else {
-                theme::SURFACE
+                palette.surface
             };
             Frame::NONE
                 .fill(fill)
-                .inner_margin(Margin::symmetric(12, 9))
+                .corner_radius(theme::RADIUS_LG)
+                .stroke(theme::stroke(1.0, palette.border))
+                .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
                     ui.set_max_width(width * 0.9);
                     ui.label(&message.text);
@@ -555,13 +579,13 @@ fn transcript_message(ui: &mut Ui, message: &TranscriptMessage) {
             egui::CollapsingHeader::new(
                 RichText::new(localized!("Reasoning", "思维过程"))
                     .small()
-                    .color(theme::TEXT_DIM),
+                    .color(palette.text_dim),
             )
             .show(ui, |ui| {
                 ui.label(
                     RichText::new(&message.reasoning)
                         .small()
-                        .color(theme::TEXT_DIM),
+                        .color(palette.text_dim),
                 );
             });
         }
@@ -569,40 +593,43 @@ fn transcript_message(ui: &mut Ui, message: &TranscriptMessage) {
             transcript_action(ui, action);
         }
     });
-    ui.add_space(8.0);
+    ui.add_space(6.0);
 }
 
 fn transcript_action(ui: &mut Ui, action: &ActionCard) {
+    let palette = theme::palette();
     // The stable English state strings come from the agent's transcript; the interface text is
     // selected here, beside the color each state is shown in.
     let (color, state) = match action.state.as_str() {
-        "proposed" => (theme::WARNING, localized!("proposed", "已提出").into()),
-        "published" => (theme::WARNING, localized!("published", "已发布").into()),
-        "accepted" => (theme::WARNING, localized!("accepted", "已接收").into()),
+        "proposed" => (palette.warning, localized!("proposed", "已提出").into()),
+        "published" => (palette.warning, localized!("published", "已发布").into()),
+        "accepted" => (palette.warning, localized!("accepted", "已接收").into()),
         "awaiting_approval" => (
-            theme::WARNING,
+            palette.warning,
             localized!("awaiting_approval", "等待批准").into(),
         ),
-        "running" => (theme::WARNING, localized!("running", "运行中").into()),
+        "running" => (palette.warning, localized!("running", "运行中").into()),
         "cancel_requested" => (
-            theme::WARNING,
+            palette.warning,
             localized!("cancel_requested", "已请求取消").into(),
         ),
-        "completed" => (theme::OK, localized!("completed", "已完成").into()),
-        "succeeded" => (theme::OK, localized!("succeeded", "成功").into()),
-        "failed" => (theme::ERROR, localized!("failed", "失败").into()),
-        "rejected" => (theme::ERROR, localized!("rejected", "已拒绝").into()),
-        "cancelled" => (theme::ERROR, localized!("cancelled", "已取消").into()),
-        "timed_out" => (theme::ERROR, localized!("timed_out", "已超时").into()),
+        "completed" => (palette.ok, localized!("completed", "已完成").into()),
+        "succeeded" => (palette.ok, localized!("succeeded", "成功").into()),
+        "failed" => (palette.error, localized!("failed", "失败").into()),
+        "rejected" => (palette.error, localized!("rejected", "已拒绝").into()),
+        "cancelled" => (palette.error, localized!("cancelled", "已取消").into()),
+        "timed_out" => (palette.error, localized!("timed_out", "已超时").into()),
         "indeterminate" => (
-            theme::WARNING,
+            palette.warning,
             localized!("indeterminate", "结果待定").into(),
         ),
-        other => (theme::WARNING, other.to_owned()),
+        other => (palette.warning, other.to_owned()),
     };
     Frame::NONE
-        .fill(theme::CANVAS)
-        .inner_margin(Margin::symmetric(10, 6))
+        .fill(palette.input_bg)
+        .corner_radius(theme::RADIUS_MD)
+        .stroke(theme::stroke(1.0, palette.border))
+        .inner_margin(Margin::symmetric(8, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().interact_size.y = 18.0;
@@ -618,7 +645,7 @@ fn transcript_action(ui: &mut Ui, action: &ActionCard) {
             egui::CollapsingHeader::new(
                 RichText::new(localized!("Details", "详情"))
                     .small()
-                    .color(theme::TEXT_DIM),
+                    .color(palette.text_dim),
             )
             .id_salt(&action.action_id)
             .show(ui, |ui| {
@@ -635,7 +662,7 @@ fn transcript_action(ui: &mut Ui, action: &ActionCard) {
                         RichText::new(serde_json::to_string_pretty(result).expect("JSON value"))
                             .monospace()
                             .small()
-                            .color(theme::TEXT_RESULT),
+                            .color(palette.text_result),
                     );
                 }
             });

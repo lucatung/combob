@@ -27,7 +27,7 @@ use combob_utils::i18n::Language;
 use winit::event_loop::{ControlFlow, EventLoop};
 
 use gui::chat::Chat;
-use gui::{App, UserEvent, Workspace};
+use gui::{App, ThemeMode, UserEvent, Workspace};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let options = Options::parse(std::env::args().skip(1)).unwrap_or_else(|error| error.exit());
@@ -40,6 +40,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             _ => {}
         }
     }
+    ThemeMode::from_config(config.app.theme.as_deref()).set();
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let proxy = event_loop.create_proxy();

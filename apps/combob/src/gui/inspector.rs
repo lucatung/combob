@@ -14,8 +14,8 @@ use combob_workflow::{
     ParamValue, Params, Payload, Table, Workbench,
 };
 use egui::{
-    Align2, Color32, ColorImage, CursorIcon, FontId, Grid, PointerButton, Rect, RichText,
-    ScrollArea, Sense, Stroke, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
+    Align2, ColorImage, CursorIcon, FontId, Grid, PointerButton, Rect, RichText, ScrollArea, Sense,
+    Stroke, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
 };
 
 use super::canvas::{format_duration, sample_label};
@@ -104,6 +104,7 @@ impl Inspector {
     }
 
     fn overview(&self, ui: &mut Ui, bench: &Workbench) {
+        let palette = theme::palette();
         ui.add_space(24.0);
         ui.vertical_centered(|ui| {
             ui.label(RichText::new(localized!("Nothing selected", "未选中节点")).heading());
@@ -112,7 +113,7 @@ impl Inspector {
                     "Select a node to see its output and parameters.",
                     "选择一个节点以查看其输出和参数。"
                 ))
-                .color(theme::TEXT_DIM),
+                .color(palette.text_dim),
             );
         });
         ui.add_space(16.0);
@@ -147,7 +148,7 @@ impl Inspector {
                     .render()
                     .to_owned(),
                 )
-                .color(theme::TEXT_DIM),
+                .color(palette.text_dim),
             );
         }
     }
@@ -159,6 +160,7 @@ impl Inspector {
         id: NodeId,
         dialogs: &mut Dialogs,
     ) -> Option<String> {
+        let palette = theme::palette();
         let mut notice = None;
         let (operator, params) = {
             let node = bench.workflow().node(id)?;
@@ -172,7 +174,7 @@ impl Inspector {
         });
         ui.add_space(4.0);
         ui.label(RichText::new((operator.title).render()).heading());
-        ui.label(RichText::new((operator.description).render()).color(theme::TEXT_DIM));
+        ui.label(RichText::new((operator.description).render()).color(palette.text_dim));
         ui.add_space(8.0);
 
         if !operator.params.is_empty() {
@@ -217,7 +219,7 @@ impl Inspector {
                     "Run the workflow to see this node's output.",
                     "运行工作流以查看此节点的输出。"
                 ))
-                .color(theme::TEXT_DIM),
+                .color(palette.text_dim),
             );
             return notice;
         };
@@ -239,7 +241,7 @@ impl Inspector {
                     "This operator is a sink and produces no output payload.",
                     "此算子是输出端，不产生输出数据。"
                 ))
-                .color(theme::TEXT_DIM),
+                .color(palette.text_dim),
             );
             return notice;
         }
@@ -333,15 +335,18 @@ impl Inspector {
                     )
                     .render()
                     .to_owned(),
-                    theme::OK,
+                    theme::palette().ok,
                 )
             }
-            NodeStatus::Failed(message) => (message.clone(), theme::ERROR),
-            NodeStatus::Blocked(message) => (message.clone(), theme::WARNING),
-            NodeStatus::Skipped => (localized!("Skipped", "已跳过").into(), theme::TEXT_DIM),
+            NodeStatus::Failed(message) => (message.clone(), theme::palette().error),
+            NodeStatus::Blocked(message) => (message.clone(), theme::palette().warning),
+            NodeStatus::Skipped => (
+                localized!("Skipped", "已跳过").into(),
+                theme::palette().text_dim,
+            ),
             NodeStatus::Ended => (
                 localized!("The source has no more frames.", "源已没有更多帧。").into(),
-                theme::WARNING,
+                theme::palette().warning,
             ),
         };
         ui.label(RichText::new(text).color(color));
@@ -389,6 +394,7 @@ impl Inspector {
     }
 
     fn viewer_controls(&mut self, ui: &mut Ui, image: &Mat, annotations: &[ImageAnnotation]) {
+        let palette = theme::palette();
         ui.horizontal(|ui| {
             let channels = image.channels().to_string();
             let channel_plural = if image.channels() == 1 { "" } else { "s" };
@@ -410,7 +416,7 @@ impl Inspector {
                     .render()
                     .to_owned(),
                 )
-                .color(theme::TEXT_DIM),
+                .color(palette.text_dim),
             );
         });
         if !annotations.is_empty() {
@@ -422,7 +428,7 @@ impl Inspector {
             });
         }
         ui.horizontal(|ui| {
-            ui.label(RichText::new(localized!("Range", "范围")).color(theme::TEXT_DIM))
+            ui.label(RichText::new(localized!("Range", "范围")).color(palette.text_dim))
                 .on_hover_text(localized!("Full maps the whole range of the sample type; Auto stretches the values present in the image.", "“完整”映射采样类型的整个取值范围；“自动”拉伸图像中实际出现的值。"));
             widgets::segmented(
                 ui,
@@ -507,8 +513,9 @@ impl Inspector {
                 .set(shown_image(image, self.range), texture_options(nearest));
         }
 
+        let palette = theme::palette();
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, theme::CANVAS);
+        painter.rect_filled(rect, theme::RADIUS_MD, theme::VIEWPORT_BG);
         checker(&painter, rect);
         let image_rect = Rect::from_center_size(rect.center() + self.pan, image_size * self.zoom);
         painter.image(
@@ -516,6 +523,12 @@ impl Inspector {
             image_rect,
             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
             theme::IMAGE_TINT,
+        );
+        painter.rect_stroke(
+            rect,
+            theme::RADIUS_MD,
+            theme::stroke(1.0, palette.border),
+            egui::StrokeKind::Inside,
         );
         let shown_roi = if let Some(roi) = roi {
             if response.dragged_by(PointerButton::Primary)
@@ -564,7 +577,7 @@ impl Inspector {
             })
             .monospace()
             .small()
-            .color(theme::TEXT_DIM),
+            .color(palette.text_dim),
         );
         if roi.is_some() {
             ui.label(
@@ -573,7 +586,7 @@ impl Inspector {
                     "在输入图像上拖拽以设置 ROI；右键拖拽可平移。"
                 ))
                 .small()
-                .color(theme::TEXT_DIM),
+                .color(palette.text_dim),
             );
         }
         roi_edit
@@ -657,11 +670,11 @@ fn draw_roi(painter: &egui::Painter, image_rect: Rect, zoom: f32, roi: Roi) {
         image_rect.min + vec2(roi.x as f32, roi.y as f32) * zoom,
         vec2(roi.width as f32, roi.height as f32) * zoom,
     );
-    painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(97, 175, 239, 36));
+    painter.rect_filled(rect, 0.0, theme::VIEWPORT_ROI_FILL);
     painter.rect_stroke(
         rect,
         0.0,
-        Stroke::new(2.0, theme::ACCENT),
+        Stroke::new(2.0, theme::VIEWPORT_ROI_STROKE),
         egui::StrokeKind::Inside,
     );
 }
@@ -672,14 +685,15 @@ fn draw_annotations(
     zoom: f32,
     annotations: &[ImageAnnotation],
 ) {
-    let stroke = Stroke::new(2.0, theme::WARNING);
+    let warning = theme::VIEWPORT_ANNOTATION;
+    let stroke = Stroke::new(2.0, warning);
     for annotation in annotations {
         let screen =
             |point: [f64; 2]| image_rect.min + vec2(point[0] as f32 * zoom, point[1] as f32 * zoom);
         let (label_anchor, label_align) = match &annotation.shape {
             ImageAnnotationShape::Point(point) => {
                 let point = screen(*point);
-                painter.circle_filled(point, 3.0, theme::WARNING);
+                painter.circle_filled(point, 3.0, warning);
                 (point + vec2(6.0, 6.0), Align2::LEFT_TOP)
             }
             ImageAnnotationShape::Line(points) => {
@@ -709,8 +723,8 @@ fn draw_annotations(
                 label_anchor,
                 label_align,
                 label,
-                FontId::proportional(12.0),
-                theme::WARNING,
+                FontId::proportional(11.5),
+                warning,
             );
         }
     }
@@ -749,8 +763,9 @@ impl Default for Inspector {
 }
 
 fn metrics_view(ui: &mut Ui, metrics: &Metrics) {
+    let palette = theme::palette();
     if metrics.is_empty() {
-        ui.label(RichText::new(localized!("No metrics.", "无指标。")).color(theme::TEXT_DIM));
+        ui.label(RichText::new(localized!("No metrics.", "无指标。")).color(palette.text_dim));
         return;
     }
     ui.add_space(4.0);
@@ -760,7 +775,7 @@ fn metrics_view(ui: &mut Ui, metrics: &Metrics) {
         .spacing([16.0, 4.0])
         .show(ui, |ui| {
             for (name, value) in metrics.iter() {
-                ui.label(RichText::new(name).color(theme::TEXT_DIM));
+                ui.label(RichText::new(name).color(palette.text_dim));
                 ui.label(RichText::new(value.to_string()).monospace());
                 ui.end_row();
             }
@@ -768,6 +783,7 @@ fn metrics_view(ui: &mut Ui, metrics: &Metrics) {
 }
 
 fn table_view(ui: &mut Ui, table: &Table) {
+    let palette = theme::palette();
     let rows = table.rows().len().to_string();
     let columns = table.columns().len().to_string();
     let row_plural = if table.rows().len() == 1 { "" } else { "s" };
@@ -781,7 +797,7 @@ fn table_view(ui: &mut Ui, table: &Table) {
             .render()
             .to_owned(),
         )
-        .color(theme::TEXT_DIM),
+        .color(palette.text_dim),
     );
     if table.columns().is_empty() {
         return;
@@ -794,7 +810,7 @@ fn table_view(ui: &mut Ui, table: &Table) {
             .spacing([14.0, 4.0])
             .show(ui, |ui| {
                 for col in table.columns() {
-                    ui.label(RichText::new(col).small().strong().color(theme::TEXT_DIM));
+                    ui.label(RichText::new(col).small().strong().color(palette.text_dim));
                 }
                 ui.end_row();
                 for row in table.rows().iter().take(200) {
@@ -816,7 +832,7 @@ fn table_view(ui: &mut Ui, table: &Table) {
                 .to_owned(),
             )
             .small()
-            .color(theme::TEXT_FAINT),
+            .color(palette.text_faint),
         );
     }
 }
@@ -839,6 +855,7 @@ fn shown_image(image: &Mat, range: DisplayRange) -> ColorImage {
 
 /// A subtle checkerboard behind the image, so a black or transparent image is still visible.
 fn checker(painter: &egui::Painter, rect: Rect) {
+    let tile = theme::VIEWPORT_CHECKER_TILE;
     let cell = 14.0;
     let columns = (rect.width() / cell).ceil() as i32;
     let rows = (rect.height() / cell).ceil() as i32;
@@ -851,7 +868,7 @@ fn checker(painter: &egui::Painter, rect: Rect) {
                         Vec2::splat(cell),
                     ),
                     0.0,
-                    theme::CHECKER_TILE,
+                    tile,
                 );
             }
         }

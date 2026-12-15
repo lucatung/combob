@@ -20,4 +20,5 @@ mod widgets;
 mod workspace;
 
 pub(crate) use app::{App, UserEvent};
+pub(crate) use theme::ThemeMode;
 pub(crate) use workspace::Workspace;

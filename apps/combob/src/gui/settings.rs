@@ -10,8 +10,8 @@ use combob::config::{AppConfig, ModelSettings, ProviderSection};
 use combob_utils::i18n::localized;
 use egui::{Context, Frame, Id, Layout, RichText, ScrollArea, Ui};
 
-use super::theme;
-use super::widgets;
+use super::theme::{self, ThemeMode};
+use super::widgets::{self, Icon, ToolButton};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Page {
@@ -46,6 +46,8 @@ impl LanguageChoice {
 struct SettingsDraft {
     default_provider: ProviderChoice,
     language: LanguageChoice,
+    theme: ThemeMode,
+    show_fps: bool,
     max_model_calls: String,
     max_repairs: String,
     request_timeout_secs: String,
@@ -75,6 +77,8 @@ impl SettingsDraft {
                 }
                 _ => LanguageChoice::English,
             },
+            theme: ThemeMode::from_config(config.app.theme.as_deref()),
+            show_fps: config.show_fps(),
             max_model_calls: optional_to_string(config.agent.max_model_calls),
             max_repairs: optional_to_string(config.agent.max_repairs),
             request_timeout_secs: optional_to_string(config.agent.request_timeout_secs),
@@ -117,6 +121,8 @@ impl SettingsDraft {
             app: combob::config::AppSection {
                 default_provider: Some(provider_name(self.default_provider).to_owned()),
                 language: Some(self.language.config_name().to_owned()),
+                theme: Some(self.theme.config_name().to_owned()),
+                show_fps: Some(self.show_fps),
             },
             agent: combob::config::AgentSection {
                 max_model_calls: parse_optional(&self.max_model_calls, "Maximum model calls")?,
@@ -230,6 +236,7 @@ pub(super) struct Settings {
     open: bool,
     page: Page,
     draft: Option<SettingsDraft>,
+    initial_theme: ThemeMode,
     error: Option<String>,
 }
 
@@ -240,15 +247,28 @@ impl Settings {
             open: false,
             page: Page::Application,
             draft: None,
+            initial_theme: ThemeMode::current(),
             error: None,
         }
     }
 
     pub(super) fn open(&mut self, config: &AppConfig) {
         self.draft = Some(SettingsDraft::from_config(config));
+        self.initial_theme = ThemeMode::current();
         self.page = Page::Application;
         self.error = None;
         self.open = true;
+    }
+
+    /// Returns the live-previewed `show_fps` flag while the modal is open, or `saved` otherwise.
+    pub(super) fn show_fps(&self, saved: bool) -> bool {
+        if self.open
+            && let Some(draft) = &self.draft
+        {
+            draft.show_fps
+        } else {
+            saved
+        }
     }
 
     pub(super) fn show(&mut self, ctx: &Context) -> Option<AppConfig> {
@@ -256,22 +276,28 @@ impl Settings {
             return None;
         }
 
-        let response = egui::Modal::new(Id::unique("settings-modal"))
+        let palette = theme::palette();
+        let modal_id = Id::unique("settings-modal");
+        let response = egui::Modal::new(modal_id)
+            .area(egui::Modal::default_area(modal_id).fade_in(false))
+            .backdrop_color(palette.modal_backdrop)
             .frame(
                 Frame::NONE
-                    .fill(theme::PANEL)
-                    .inner_margin(20.0)
-                    .stroke(theme::stroke(1.0, theme::CONTROL_BORDER)),
+                    .fill(palette.popover)
+                    .corner_radius(theme::RADIUS_XL)
+                    .inner_margin(16.0)
+                    .stroke(theme::stroke(1.0, palette.border))
+                    .shadow(palette.window_shadow),
             )
             .show(ctx, |ui| {
-                ui.set_min_width(680.0);
-                ui.set_max_width(720.0);
+                ui.set_min_width(640.0);
+                ui.set_max_width(680.0);
                 ui.heading(localized!("Settings", "设置"));
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(localized!("Configuration file", "配置文件"))
                             .small()
-                            .color(theme::TEXT_DIM),
+                            .color(palette.text_dim),
                     );
                     let path = self
                         .path
@@ -280,12 +306,12 @@ impl Settings {
                         .unwrap_or_else(|| localized!("Unavailable", "不可用").to_owned());
                     ui.add(
                         egui::Label::new(
-                            RichText::new(path).small().monospace().color(theme::TEXT),
+                            RichText::new(path).small().monospace().color(palette.text),
                         )
                         .wrap(),
                     );
                 });
-                ui.add_space(12.0);
+                ui.add_space(10.0);
                 widgets::segmented(
                     ui,
                     ui.available_width(),
@@ -297,25 +323,33 @@ impl Settings {
                         (Page::Models, localized!("Models", "模型")),
                     ],
                 );
-                ui.add_space(12.0);
+                ui.add_space(10.0);
                 let page = self.page;
                 let Some(draft) = &mut self.draft else {
                     return Action::Cancel;
                 };
                 ScrollArea::vertical()
                     .id_salt("settings-content")
-                    .max_height(500.0)
+                    .max_height(460.0)
                     .auto_shrink([false, false])
                     .show(ui, |ui| Self::show_page(ui, page, draft));
 
                 if let Some(error) = &self.error {
                     ui.add_space(8.0);
-                    ui.label(RichText::new(error).color(theme::WARNING));
+                    ui.label(RichText::new(error).color(palette.warning));
                 }
 
-                ui.add_space(12.0);
+                ui.add_space(10.0);
                 ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                    let save = ui.button(localized!("Save settings", "保存设置"));
+                    let palette = theme::palette();
+                    let save = ui.add(
+                        egui::Button::new(
+                            RichText::new(localized!("Save settings", "保存设置"))
+                                .color(palette.on_accent),
+                        )
+                        .fill(palette.accent)
+                        .stroke(egui::Stroke::NONE),
+                    );
                     let cancel = ui.button(localized!("Cancel", "取消"));
                     if save.clicked() {
                         Action::Save
@@ -329,6 +363,7 @@ impl Settings {
             });
 
         if response.should_close() || matches!(response.inner, Action::Cancel) {
+            theme::set_mode(ctx, self.initial_theme);
             self.open = false;
             return None;
         }
@@ -356,12 +391,43 @@ impl Settings {
     }
 
     fn show_page(ui: &mut Ui, page: Page, draft: &mut SettingsDraft) {
+        let palette = theme::palette();
         match page {
             Page::Application => {
                 egui::Grid::new("application-settings")
                     .num_columns(2)
                     .spacing([16.0, 8.0])
                     .show(ui, |ui| {
+                        ui.label(localized!("Theme", "主题"));
+                        let (icon, label, hint) = match draft.theme {
+                            ThemeMode::Dark => (
+                                Icon::Moon,
+                                localized!("Dark", "深色"),
+                                localized!("Switch to light theme", "切换到浅色主题"),
+                            ),
+                            ThemeMode::Light => (
+                                Icon::Sun,
+                                localized!("Light", "浅色"),
+                                localized!("Switch to dark theme", "切换到深色主题"),
+                            ),
+                        };
+                        if ToolButton::new(icon, label)
+                            .show(ui)
+                            .on_hover_text(hint)
+                            .clicked()
+                        {
+                            draft.theme = draft.theme.toggled();
+                            theme::set_mode(ui.ctx(), draft.theme);
+                        }
+                        ui.end_row();
+
+                        ui.label(localized!("Show FPS", "显示帧率"));
+                        widgets::toggle(ui, &mut draft.show_fps).on_hover_text(localized!(
+                            "Show the frame rate in the status bar",
+                            "在状态栏中显示帧率"
+                        ));
+                        ui.end_row();
+
                         ui.label(localized!("Default provider", "默认提供商"));
                         egui::ComboBox::from_id_salt("settings-default-provider")
                             .selected_text(draft.default_provider.to_string())
@@ -440,7 +506,7 @@ impl Settings {
                         "将数值字段留空可使用内置默认值。"
                     ))
                     .small()
-                    .color(theme::TEXT_DIM),
+                    .color(palette.text_dim),
                 );
             }
             Page::Providers => {
@@ -499,7 +565,7 @@ impl Settings {
                         "可选字段留空时使用提供商的内置默认值。"
                     ))
                     .small()
-                    .color(theme::TEXT_DIM),
+                    .color(palette.text_dim),
                 );
             }
             Page::Models => {
@@ -507,8 +573,10 @@ impl Settings {
                 for (index, model) in draft.models.iter_mut().enumerate() {
                     ui.push_id(index, |ui| {
                         Frame::NONE
-                            .fill(theme::SURFACE)
-                            .inner_margin(12.0)
+                            .fill(palette.surface)
+                            .corner_radius(theme::RADIUS_LG)
+                            .stroke(theme::stroke(1.0, palette.border))
+                            .inner_margin(10.0)
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.label(localized!("Pattern", "匹配模式"));
@@ -531,7 +599,7 @@ impl Settings {
                                 });
                             });
                     });
-                    ui.add_space(8.0);
+                    ui.add_space(6.0);
                 }
                 if let Some(index) = remove {
                     draft.models.remove(index);
@@ -612,6 +680,8 @@ mod tests {
             [app]
             default_provider = "openai"
             language = "zh"
+            theme = "light"
+            show_fps = true
 
             [agent]
             max_model_calls = 20
@@ -634,6 +704,8 @@ mod tests {
         let restored = SettingsDraft::from_config(&original).to_config().unwrap();
         assert_eq!(restored.default_provider(), ProviderChoice::OpenAi);
         assert_eq!(restored.app.language.as_deref(), Some("zh"));
+        assert_eq!(restored.app.theme.as_deref(), Some("light"));
+        assert!(restored.show_fps());
         assert_eq!(restored.agent.max_model_calls, Some(20));
         assert_eq!(restored.agent.turn_timeout_secs, Some(60));
         assert_eq!(

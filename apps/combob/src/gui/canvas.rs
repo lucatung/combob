@@ -164,8 +164,9 @@ impl Canvas {
         self.view_input(ui, outer);
         let to_global = self.transform();
 
+        let palette = theme::palette();
         let painter = ui.painter_at(outer);
-        painter.rect_filled(outer, 0.0, theme::CANVAS);
+        painter.rect_filled(outer, 0.0, palette.canvas);
         self.paint_grid(&painter, outer);
 
         if let Some(report) = bench.report() {
@@ -210,11 +211,11 @@ impl Canvas {
         self.external_drops(&ctx, outer, to_global, &mut actions);
         if let Some(rect) = self.marquee_rect(to_global) {
             let overlay = ctx.debug_painter();
-            overlay.rect_filled(rect, 0.0, theme::ACCENT_WASH);
+            overlay.rect_filled(rect, theme::RADIUS_SM, palette.accent_wash);
             overlay.rect_stroke(
                 rect,
-                CornerRadius::ZERO,
-                theme::stroke(1.5, theme::ACCENT),
+                theme::RADIUS_SM,
+                theme::stroke(1.5, palette.accent),
                 StrokeKind::Inside,
             );
         }
@@ -226,8 +227,8 @@ impl Canvas {
                     "Drag an operator or image file here to add a node",
                     "将算子或图像文件拖到这里以添加节点"
                 ),
-                egui::FontId::proportional(15.0),
-                theme::TEXT_FAINT,
+                egui::FontId::proportional(13.5),
+                palette.text_faint,
             );
         }
         if background.clicked() {
@@ -388,11 +389,12 @@ impl Canvas {
         let first_y = (visible.min.y / spacing).floor() as i32;
         let last_y = (visible.max.y / spacing).ceil() as i32;
         let transform = self.transform();
+        let grid = theme::palette().grid;
         let size = Vec2::splat((1.6 * self.zoom).max(1.0));
         for y in first_y..=last_y {
             for x in first_x..=last_x {
                 let at = transform * pos2(x as f32 * spacing, y as f32 * spacing);
-                painter.rect_filled(Rect::from_center_size(at, size), 0.0, theme::GRID);
+                painter.rect_filled(Rect::from_center_size(at, size), 0.0, grid);
             }
         }
     }
@@ -508,6 +510,7 @@ impl Canvas {
         );
         content.set_width(NODE_WIDTH);
         content.add_space(HEADER_HEIGHT);
+        let palette = theme::palette();
         Frame::NONE
             .inner_margin(Margin {
                 left: 12,
@@ -517,11 +520,9 @@ impl Canvas {
             })
             .show(&mut content, |ui| {
                 ui.set_width(NODE_WIDTH - 24.0);
-                // Without borders, fields are told apart by fill, and the node body is as light as
-                // an ordinary field, so fields in a node are inset darker than the body.
                 let inactive = &mut ui.visuals_mut().widgets.inactive;
-                inactive.bg_fill = theme::CANVAS;
-                inactive.weak_bg_fill = theme::CANVAS;
+                inactive.bg_fill = palette.input_bg;
+                inactive.weak_bg_fill = palette.input_bg;
                 self.node_body(ui, node, report, actions, dialogs);
             });
         let height = content.min_rect().height().max(HEADER_HEIGHT + 24.0);
@@ -529,39 +530,51 @@ impl Canvas {
         self.sizes.insert(id, rect.size());
 
         let header = Rect::from_min_size(origin, vec2(NODE_WIDTH, HEADER_HEIGHT));
-        let shadow = if selected {
-            theme::SELECTED_NODE_SHADOW
-        } else {
-            theme::NODE_SHADOW
+        let header_radius = CornerRadius {
+            nw: theme::RADIUS_LG.nw,
+            ne: theme::RADIUS_LG.ne,
+            sw: 0,
+            se: 0,
         };
-        let mut shapes = vec![
-            shadow.as_shape(rect, CornerRadius::ZERO).into(),
-            RectShape::filled(rect, CornerRadius::ZERO, theme::NODE_BODY).into(),
-            RectShape::filled(header, CornerRadius::ZERO, theme::NODE_HEADER).into(),
+        let shadow = if selected {
+            palette.selected_node_shadow
+        } else {
+            palette.node_shadow
+        };
+        let shapes = vec![
+            shadow.as_shape(rect, theme::RADIUS_LG).into(),
+            RectShape::filled(rect, theme::RADIUS_LG, palette.node_body).into(),
+            RectShape::filled(header, header_radius, palette.node_header).into(),
+            Shape::line_segment(
+                [
+                    pos2(header.min.x, header.max.y),
+                    pos2(header.max.x, header.max.y),
+                ],
+                theme::stroke(1.0, palette.border),
+            ),
+            RectShape::stroke(
+                rect,
+                theme::RADIUS_LG,
+                if selected {
+                    theme::stroke(2.0, palette.accent)
+                } else {
+                    theme::stroke(1.0, palette.border)
+                },
+                StrokeKind::Inside,
+            )
+            .into(),
         ];
-        // The outline marks the selection, so an unselected node has none.
-        if selected {
-            shapes.push(
-                RectShape::stroke(
-                    rect,
-                    CornerRadius::ZERO,
-                    theme::stroke(2.0, theme::ACCENT),
-                    StrokeKind::Inside,
-                )
-                .into(),
-            );
-        }
         let painter = ui.painter();
         painter.set(background, Shape::Vec(shapes));
         painter.text(
-            pos2(origin.x + 16.0, origin.y + HEADER_HEIGHT / 2.0),
+            pos2(origin.x + 14.0, origin.y + HEADER_HEIGHT / 2.0),
             egui::Align2::LEFT_CENTER,
             (node.operator().title).render(),
-            egui::FontId::proportional(14.5),
+            egui::FontId::proportional(13.0),
             if node.is_enabled() {
-                theme::TEXT
+                palette.text
             } else {
-                theme::TEXT_FAINT
+                palette.text_faint
             },
         );
 
@@ -581,13 +594,14 @@ impl Canvas {
         actions: &mut Actions,
         dialogs: &mut Dialogs,
     ) {
+        let palette = theme::palette();
         let id = node.id();
         let width = ui.available_width();
         if !node.is_enabled() {
             ui.label(
                 RichText::new(localized!("Disabled", "已禁用"))
                     .small()
-                    .color(theme::TEXT_FAINT),
+                    .color(palette.text_faint),
             );
             self.node_parameters(ui, node, actions, dialogs);
             return;
@@ -610,46 +624,53 @@ impl Canvas {
                     ui.label(
                         RichText::new(output_summary(report))
                             .small()
-                            .color(theme::TEXT_DIM),
+                            .color(palette.text_dim),
                     );
                 }
                 (NodeStatus::Failed(message), _) => {
-                    message_box(ui, message, theme::ERROR, theme::ERROR_WASH);
+                    message_box(ui, message, palette.error, palette.error_wash);
                 }
                 (NodeStatus::Blocked(message), _) => {
-                    message_box(ui, message, theme::WARNING, theme::WARNING_WASH);
+                    message_box(ui, message, palette.warning, palette.warning_wash);
                 }
                 (NodeStatus::Skipped, _) => {
                     ui.label(
                         RichText::new(localized!("Skipped", "已跳过"))
                             .small()
-                            .color(theme::TEXT_FAINT),
+                            .color(palette.text_faint),
                     );
                 }
                 (NodeStatus::Ended, _) => {
                     message_box(
                         ui,
                         localized!("The source has no more frames.", "源已没有更多帧。"),
-                        theme::WARNING,
-                        theme::WARNING_WASH,
+                        palette.warning,
+                        palette.warning_wash,
                     );
                 }
                 (NodeStatus::Done, None) => {
                     let summary = output_summary(report);
                     if !summary.is_empty() {
-                        ui.label(RichText::new(summary).small().color(theme::TEXT_DIM));
+                        ui.label(RichText::new(summary).small().color(palette.text_dim));
                     }
                 }
             },
             None => {
-                let (rect, _) = ui.allocate_exact_size(vec2(width, 54.0), Sense::hover());
-                ui.painter().rect_filled(rect, 0.0, theme::CANVAS);
+                let (rect, _) = ui.allocate_exact_size(vec2(width, 48.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(rect, theme::RADIUS_MD, palette.canvas);
+                ui.painter().rect_stroke(
+                    rect,
+                    theme::RADIUS_MD,
+                    theme::stroke(1.0, palette.border),
+                    StrokeKind::Inside,
+                );
                 ui.painter().text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
                     localized!("No output yet", "暂无输出"),
-                    egui::FontId::proportional(12.0),
-                    theme::TEXT_FAINT,
+                    egui::FontId::proportional(11.0),
+                    palette.text_faint,
                 );
             }
         }
@@ -813,7 +834,7 @@ impl Canvas {
                 if highlighted {
                     colors.normal
                 } else {
-                    theme::WIRE_MUTED
+                    theme::palette().wire_muted
                 },
                 if highlighted { 3.0 } else { 2.4 },
             ));
@@ -908,29 +929,30 @@ impl Canvas {
                 .adds
                 .push((operator.0, to_global.inverse() * pointer));
         }
+        let palette = theme::palette();
         if over.is_some() && DragAndDrop::has_payload_of_type::<OperatorDrag>(ctx) {
             ctx.debug_painter().rect_stroke(
                 outer.shrink(2.0),
-                CornerRadius::ZERO,
-                theme::stroke(2.0, theme::ACCENT_DIM),
+                theme::RADIUS_MD,
+                theme::stroke(2.0, palette.accent_dim),
                 StrokeKind::Inside,
             );
         }
         if ctx.input(|input| !input.raw.hovered_files.is_empty()) {
             let painter = ctx.debug_painter();
-            painter.rect_filled(outer, 0.0, theme::ACCENT_WASH);
+            painter.rect_filled(outer, 0.0, palette.accent_wash);
             painter.rect_stroke(
                 outer.shrink(8.0),
-                CornerRadius::ZERO,
-                theme::stroke(2.0, theme::ACCENT),
+                theme::RADIUS_LG,
+                theme::stroke(2.0, palette.accent),
                 StrokeKind::Inside,
             );
             painter.text(
                 outer.center(),
                 egui::Align2::CENTER_CENTER,
                 localized!("Drop to add an image source", "松开以添加图像源"),
-                egui::FontId::proportional(18.0),
-                theme::ACCENT,
+                egui::FontId::proportional(16.0),
+                palette.accent,
             );
         }
         let dropped = ctx.input(|input| input.raw.dropped_files.clone());
@@ -1202,10 +1224,11 @@ fn paint_port(
     hovered: bool,
     candidate: bool,
 ) {
+    let palette = theme::palette();
     let painter = ui.painter();
     if candidate {
-        painter.circle_filled(center, PORT_RADIUS + 6.0, theme::OK_PORT_HALO);
-        painter.circle_stroke(center, PORT_RADIUS + 4.0, theme::stroke(1.5, theme::OK));
+        painter.circle_filled(center, PORT_RADIUS + 6.0, palette.ok_port_halo);
+        painter.circle_stroke(center, PORT_RADIUS + 4.0, theme::stroke(1.5, palette.ok));
     } else if hovered {
         painter.circle_filled(center, PORT_RADIUS + 5.0, colors.hover_halo);
     }
@@ -1214,7 +1237,7 @@ fn paint_port(
     } else {
         colors.disconnected
     };
-    painter.circle_filled(center, PORT_RADIUS + 2.0, theme::NODE_BODY);
+    painter.circle_filled(center, PORT_RADIUS + 2.0, palette.node_body);
     painter.circle_stroke(center, PORT_RADIUS, theme::stroke(2.0, color));
     if filled {
         painter.circle_filled(center, PORT_RADIUS - 2.5, color);
@@ -1224,6 +1247,8 @@ fn paint_port(
 fn message_box(ui: &mut Ui, message: &str, color: Color32, fill: Color32) {
     Frame::NONE
         .fill(fill)
+        .corner_radius(theme::RADIUS_MD)
+        .stroke(theme::stroke(1.0, theme::palette().border))
         .inner_margin(Margin::symmetric(8, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
