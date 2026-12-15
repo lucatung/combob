@@ -186,9 +186,12 @@ impl ApplicationHandler<UserEvent> for App {
         let current_theme = theme::ThemeMode::current();
         self.applied_theme = current_theme;
         let result = (|| -> Result<WindowState, Box<dyn Error>> {
+            // Stay hidden through GPU setup and the first frame, so the user never sees the
+            // native default size or an empty client area.
             let window = Arc::new(
                 event_loop.create_window(
                     Window::default_attributes()
+                        .with_visible(false)
                         .with_title("Combo-B")
                         .with_window_icon(icon::window_icon())
                         .with_theme(Some(current_theme.winit_theme()))
@@ -232,8 +235,15 @@ impl ApplicationHandler<UserEvent> for App {
         })();
         match result {
             Ok(state) => {
-                state.window.request_redraw();
+                let window = state.window.clone();
                 self.window = Some(state);
+                // Some backends cannot present to a hidden window; the redraw below repeats the
+                // frame once it is visible.
+                self.redraw(event_loop);
+                if self.failure.is_none() {
+                    window.set_visible(true);
+                    window.request_redraw();
+                }
             }
             Err(error) => self.fail(event_loop, error),
         }
