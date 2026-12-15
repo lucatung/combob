@@ -1,5 +1,5 @@
 //! The application icon: the window icon decoded from `assets/logo.png`, and the executable icon
-//! `build.rs` embeds from `assets/icon.ico` on Windows.
+//! `build.rs` embeds from `assets/logo.ico` on Windows.
 
 use winit::window::Icon;
 

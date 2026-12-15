@@ -16,7 +16,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::window::{Window, WindowId};
 
 use super::fonts;
-use super::icon;
+use super::logo;
 use super::render::Renderer;
 use super::theme;
 use super::workspace::Workspace;
@@ -193,7 +193,7 @@ impl ApplicationHandler<UserEvent> for App {
                     Window::default_attributes()
                         .with_visible(false)
                         .with_title("Combo-B")
-                        .with_window_icon(icon::window_icon())
+                        .with_window_icon(logo::window_icon())
                         .with_theme(Some(current_theme.winit_theme()))
                         .with_inner_size(window_size(event_loop)),
                 )?,
