@@ -328,9 +328,11 @@ impl Settings {
                 let Some(draft) = &mut self.draft else {
                     return Action::Cancel;
                 };
+                let content_height = (ctx.content_rect().height() - 220.0).clamp(160.0, 460.0);
                 ScrollArea::vertical()
                     .id_salt("settings-content")
-                    .max_height(460.0)
+                    .min_scrolled_height(content_height)
+                    .max_height(content_height)
                     .auto_shrink([false, false])
                     .show(ui, |ui| Self::show_page(ui, page, draft));
 
@@ -713,5 +715,45 @@ mod tests {
             Some("TEST_OPENAI_KEY")
         );
         assert_eq!(restored.models["test-*"].max_output_tokens, Some(2048));
+    }
+
+    #[test]
+    fn modal_height_is_stable_from_the_first_visible_frame() {
+        for viewport in [egui::vec2(1440.0, 900.0), egui::vec2(1440.0, 500.0)] {
+            let context = egui::Context::default();
+            theme::apply(&context);
+            let mut settings = Settings::new(Some(PathBuf::from("settings.toml")));
+            settings.open(&AppConfig::default());
+
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                ..Default::default()
+            };
+            let modal_id = Id::unique("settings-modal");
+
+            let mut heights = Vec::new();
+            for _ in 0..5 {
+                let mut output = context.run_ui(input.clone(), |ui| {
+                    settings.show(ui.ctx());
+                });
+                output.textures_delta.clear();
+                let rect = context
+                    .memory(|memory| memory.area_rect(modal_id))
+                    .expect("settings modal area rect");
+                heights.push(rect.height());
+            }
+
+            for (frame, height) in heights.iter().enumerate().skip(1) {
+                assert_eq!(
+                    *height, heights[0],
+                    "viewport {viewport:?}: modal height changed on frame {frame}: {heights:?}"
+                );
+            }
+            assert!(
+                heights[0] <= viewport.y,
+                "viewport {viewport:?}: modal height {} exceeded viewport",
+                heights[0]
+            );
+        }
     }
 }
