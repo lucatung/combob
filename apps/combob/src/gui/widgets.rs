@@ -4,10 +4,9 @@
 use combob_comm::serial::available_ports;
 use combob_utils::i18n::{LocalizedDynamicText, localized};
 use combob_workflow::{ParamDef, ParamKind, ParamValue, PathKind};
-use egui::epaint::CubicBezierShape;
 use egui::{
-    Align, Color32, CornerRadius, DragValue, FontId, Layout, Painter, Rect, Response, Sense, Shape,
-    Stroke, TextEdit, Ui, Vec2, pos2, vec2,
+    Align, Color32, CornerRadius, DragValue, FontId, Layout, Rect, Response, Sense, Stroke,
+    TextEdit, Ui, Vec2, pos2, vec2,
 };
 
 use super::theme;
@@ -29,6 +28,69 @@ pub enum Icon {
     Settings,
     Sun,
     Moon,
+}
+
+impl Icon {
+    fn svg(self) -> (&'static str, &'static [u8]) {
+        match self {
+            Self::Play => (
+                "bytes://combob/icons/play.svg",
+                include_bytes!("../../assets/icon_play.svg"),
+            ),
+            Self::Stop => (
+                "bytes://combob/icons/stop.svg",
+                include_bytes!("../../assets/icon_stop.svg"),
+            ),
+            Self::Live => (
+                "bytes://combob/icons/live.svg",
+                include_bytes!("../../assets/icon_live.svg"),
+            ),
+            Self::Fit => (
+                "bytes://combob/icons/fit.svg",
+                include_bytes!("../../assets/icon_fit.svg"),
+            ),
+            Self::Plus => (
+                "bytes://combob/icons/plus.svg",
+                include_bytes!("../../assets/icon_plus.svg"),
+            ),
+            Self::Undo => (
+                "bytes://combob/icons/undo.svg",
+                include_bytes!("../../assets/icon_undo.svg"),
+            ),
+            Self::Redo => (
+                "bytes://combob/icons/redo.svg",
+                include_bytes!("../../assets/icon_redo.svg"),
+            ),
+            Self::New => (
+                "bytes://combob/icons/new.svg",
+                include_bytes!("../../assets/icon_new.svg"),
+            ),
+            Self::Open => (
+                "bytes://combob/icons/open.svg",
+                include_bytes!("../../assets/icon_open.svg"),
+            ),
+            Self::Save => (
+                "bytes://combob/icons/save.svg",
+                include_bytes!("../../assets/icon_save.svg"),
+            ),
+            Self::SaveAs => (
+                "bytes://combob/icons/save_as.svg",
+                include_bytes!("../../assets/icon_save_as.svg"),
+            ),
+            Self::Settings => (
+                "bytes://combob/icons/settings.svg",
+                include_bytes!("../../assets/icon_settings.svg"),
+            ),
+            Self::Sun => (
+                "bytes://combob/icons/sun.svg",
+                include_bytes!("../../assets/icon_sun.svg"),
+            ),
+            Self::Moon => (
+                "bytes://combob/icons/moon.svg",
+                include_bytes!("../../assets/icon_moon.svg"),
+            ),
+        }
+    }
 }
 
 /// How a [`ToolButton`] is colored: `Primary` fills with the accent, `Live` tints with the live
@@ -179,7 +241,7 @@ impl<'a> ToolButton<'a> {
                     .color(text)
                     .paint_at(ui, spinner_rect);
             } else {
-                paint_icon(painter, icon_rect, self.icon, text);
+                paint_icon(ui, icon_rect, self.icon, text);
                 if let Some(galley) = galley {
                     let origin = pos2(
                         icon_rect.max.x + gap,
@@ -236,193 +298,13 @@ pub fn toggle(ui: &mut Ui, value: &mut bool) -> Response {
     response
 }
 
-/// Draws `icon` centered in `rect`; keep `rect` square so the icon is not distorted.
-pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
-    let c = rect.center();
-    let r = rect.width().min(rect.height()) / 2.0;
-    let stroke = theme::stroke(1.6, color);
-    let point = |x, y| c + vec2(x, y) * r;
-    match icon {
-        Icon::Play => {
-            painter.add(Shape::convex_polygon(
-                vec![
-                    pos2(c.x - r * 0.55, c.y - r * 0.8),
-                    pos2(c.x + r * 0.85, c.y),
-                    pos2(c.x - r * 0.55, c.y + r * 0.8),
-                ],
-                color,
-                Stroke::NONE,
-            ));
-        }
-        Icon::Stop => {
-            painter.rect_filled(Rect::from_center_size(c, Vec2::splat(r * 1.4)), 0.0, color);
-        }
-        Icon::Live => {
-            painter.circle_filled(c, r * 0.42, color);
-            painter.circle_stroke(c, r * 0.9, stroke);
-        }
-        Icon::Fit => {
-            let arm = r * 0.55;
-            for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-                let corner = pos2(c.x + sx * r * 0.85, c.y + sy * r * 0.85);
-                painter.line_segment([corner, pos2(corner.x - sx * arm, corner.y)], stroke);
-                painter.line_segment([corner, pos2(corner.x, corner.y - sy * arm)], stroke);
-            }
-        }
-        Icon::Plus => paint_plus(painter, c, r * 0.8, stroke),
-        Icon::Undo | Icon::Redo => {
-            let direction = if icon == Icon::Undo { 1.0 } else { -1.0 };
-            let point = |x, y| c + vec2(x, y) * vec2(direction, 1.0) * r;
-            let tip = point(-0.83, -0.22);
-            painter.add(Shape::CubicBezier(CubicBezierShape::from_points_stroke(
-                [
-                    tip,
-                    point(1.48, -0.22),
-                    point(0.98, 0.74),
-                    point(-0.1, 0.74),
-                ],
-                false,
-                Color32::TRANSPARENT,
-                stroke,
-            )));
-            painter.add(Shape::line(
-                vec![point(-0.34, -0.71), tip, point(-0.34, 0.27)],
-                stroke,
-            ));
-        }
-        Icon::New => {
-            painter.add(Shape::closed_line(
-                vec![
-                    point(-0.66, -0.83),
-                    point(0.13, -0.83),
-                    point(0.66, -0.3),
-                    point(0.66, 0.83),
-                    point(-0.66, 0.83),
-                ],
-                stroke,
-            ));
-            painter.add(Shape::line(
-                vec![point(0.13, -0.83), point(0.13, -0.3), point(0.66, -0.3)],
-                stroke,
-            ));
-            paint_plus(painter, point(0.0, 0.23), r * 0.25, stroke);
-        }
-        Icon::Open => {
-            let hinge = point(-0.83, 0.68);
-            painter.add(Shape::line(
-                vec![
-                    hinge,
-                    point(-0.83, -0.76),
-                    point(-0.37, -0.76),
-                    point(-0.07, -0.46),
-                    point(0.62, -0.46),
-                    point(0.62, -0.1),
-                ],
-                stroke,
-            ));
-            painter.add(Shape::closed_line(
-                vec![
-                    hinge,
-                    point(-0.51, -0.1),
-                    point(0.85, -0.1),
-                    point(0.53, 0.68),
-                ],
-                stroke,
-            ));
-        }
-        Icon::Save | Icon::SaveAs => {
-            let save_as = icon == Icon::SaveAs;
-            let mut outline = vec![
-                point(0.82, if save_as { 0.02 } else { 0.82 }),
-                point(0.82, -0.44),
-                point(0.44, -0.82),
-                point(-0.82, -0.82),
-                point(-0.82, 0.82),
-            ];
-            if save_as {
-                outline.push(point(-0.02, 0.82));
-                painter.add(Shape::line(outline, stroke));
-                paint_plus(painter, point(0.55, 0.55), r * 0.27, stroke);
-            } else {
-                painter.add(Shape::closed_line(outline, stroke));
-                painter.add(Shape::line(
-                    vec![
-                        point(-0.43, 0.82),
-                        point(-0.43, 0.17),
-                        point(0.43, 0.17),
-                        point(0.43, 0.82),
-                    ],
-                    stroke,
-                ));
-            }
-            painter.add(Shape::line(
-                vec![
-                    point(-0.43, -0.82),
-                    point(-0.43, -0.31),
-                    point(0.23, -0.31),
-                    point(0.23, -0.82),
-                ],
-                stroke,
-            ));
-        }
-        Icon::Settings => {
-            let tooth = r * 0.24;
-            painter.circle_stroke(c, r * 0.4, stroke);
-            painter.circle_stroke(c, r * 0.12, stroke);
-            for index in 0..8 {
-                let angle = index as f32 * std::f32::consts::TAU / 8.0;
-                let direction = vec2(angle.cos(), angle.sin());
-                painter.line_segment(
-                    [c + direction * r * 0.62, c + direction * (r * 0.62 + tooth)],
-                    stroke,
-                );
-            }
-        }
-        Icon::Sun => {
-            painter.circle_stroke(c, r * 0.4, stroke);
-            for index in 0..8 {
-                let angle = index as f32 * std::f32::consts::TAU / 8.0;
-                let direction = vec2(angle.cos(), angle.sin());
-                painter.line_segment([c + direction * r * 0.66, c + direction * r * 0.9], stroke);
-            }
-        }
-        Icon::Moon => {
-            let outer_r = r * 0.85;
-            let inner_r = r * 0.68;
-            let offset = vec2(r * 0.45, -r * 0.45);
-            let dist = offset.length();
-            let axis = -std::f32::consts::FRAC_PI_4;
-            let outer_half = ((outer_r * outer_r + dist * dist - inner_r * inner_r)
-                / (2.0 * outer_r * dist))
-                .clamp(-1.0, 1.0)
-                .acos();
-            let start = axis + outer_half;
-            let end = axis + std::f32::consts::TAU - outer_half;
-            let mut points = Vec::with_capacity(20);
-            for step in 0..=10 {
-                let angle = egui::lerp(start..=end, step as f32 / 10.0);
-                points.push(c + vec2(angle.cos(), angle.sin()) * outer_r);
-            }
-            let inner_center = c + offset;
-            let inner_start = (points[10] - inner_center).angle();
-            let mut inner_end = (points[0] - inner_center).angle();
-            if inner_end > inner_start {
-                inner_end -= std::f32::consts::TAU;
-            }
-            for step in 1..8 {
-                let angle = egui::lerp(inner_start..=inner_end, step as f32 / 8.0);
-                points.push(inner_center + vec2(angle.cos(), angle.sin()) * inner_r);
-            }
-            painter.add(Shape::closed_line(points, stroke));
-        }
-    }
-}
-
-fn paint_plus(painter: &Painter, center: egui::Pos2, arm: f32, stroke: Stroke) {
-    let horizontal = vec2(arm, 0.0);
-    let vertical = vec2(0.0, arm);
-    painter.line_segment([center - horizontal, center + horizontal], stroke);
-    painter.line_segment([center - vertical, center + vertical], stroke);
+/// Paints `icon` centered in `rect`, tinting its SVG to match the surrounding text.
+pub fn paint_icon(ui: &Ui, rect: Rect, icon: Icon, color: Color32) {
+    let (uri, svg) = icon.svg();
+    egui::Image::from_bytes(uri, svg)
+        .fit_to_exact_size(rect.size())
+        .tint(color)
+        .paint_at(ui, rect);
 }
 
 /// A labelled editor for one parameter. Returns the new value once it settles: numbers apply
@@ -748,4 +630,61 @@ pub fn segmented<T: Copy + PartialEq>(
         );
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Icon;
+
+    #[test]
+    fn icon_svg_assets_are_valid() {
+        let icons = [
+            Icon::Play,
+            Icon::Stop,
+            Icon::Live,
+            Icon::Fit,
+            Icon::Plus,
+            Icon::Undo,
+            Icon::Redo,
+            Icon::New,
+            Icon::Open,
+            Icon::Save,
+            Icon::SaveAs,
+            Icon::Settings,
+            Icon::Sun,
+            Icon::Moon,
+        ];
+
+        for icon in icons {
+            let (uri, svg) = icon.svg();
+            egui_extras::image::load_svg_bytes(svg, &Default::default())
+                .unwrap_or_else(|error| panic!("Failed to load {uri}: {error}"));
+        }
+    }
+
+    #[test]
+    fn save_as_plus_has_transparent_clearance_from_save_outline() {
+        let render = |icon: Icon| {
+            egui_extras::image::load_svg_bytes_with_size(
+                icon.svg().1,
+                egui::load::SizeHint::Size {
+                    width: 96,
+                    height: 96,
+                    maintain_aspect_ratio: true,
+                },
+                &Default::default(),
+            )
+            .unwrap()
+        };
+        let save = render(Icon::Save);
+        let save_as = render(Icon::SaveAs);
+        let alpha = |image: &egui::ColorImage, x: usize, y: usize| {
+            image.pixels()[y * image.resolution()[0] + x].a()
+        };
+        assert!(alpha(&save, 82, 60) > 200);
+        assert_eq!(alpha(&save_as, 82, 60), 0);
+        assert!(alpha(&save_as, 76, 76) > 200);
+        assert!(alpha(&save_as, 84, 76) > 200);
+        assert!(alpha(&save_as, 76, 84) > 200);
+    }
 }

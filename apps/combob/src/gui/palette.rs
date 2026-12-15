@@ -254,7 +254,7 @@ fn card(ui: &mut Ui, operator: &Operator) -> bool {
     painter.galley(summary_pos, summary, palette.text_dim);
     if response.hovered() {
         widgets::paint_icon(
-            painter,
+            ui,
             egui::Rect::from_center_size(
                 pos2(rect.max.x - 16.0, rect.center().y),
                 vec2(11.0, 11.0),

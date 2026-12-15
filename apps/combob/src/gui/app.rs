@@ -205,6 +205,7 @@ impl ApplicationHandler<UserEvent> for App {
             let context = egui::Context::default();
             theme::apply(&context);
             fonts::install(&context);
+            egui_extras::install_image_loaders(&context);
             // egui may ask for a repaint from any thread, so it goes through the event loop.
             let proxy = self.proxy.clone();
             context.set_request_repaint_callback(move |info| {
