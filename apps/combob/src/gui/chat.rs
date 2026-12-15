@@ -4,7 +4,7 @@
 //! event queue: [`Chat::poll`] applies finished host operations and dispatches pending requests
 //! once per frame.
 
-use combob_agent::agent::{ActionCard, Conversation, TranscriptMessage, TurnRecord, TurnState};
+use combob_agent::agent::{ActionCard, Conversation, TranscriptMessage, TurnRecord, TurnStatus};
 use egui::{
     Align, CentralPanel, Frame, Layout, Margin, Panel, RichText, ScrollArea, Sense, Ui, vec2,
 };
@@ -500,17 +500,21 @@ fn transcript_turn(ui: &mut Ui, turn: &TurnRecord) {
                 ui.label(RichText::new(error).small().color(theme::ERROR));
             });
         ui.add_space(8.0);
-    } else if turn.state != TurnState::Finished {
+    } else if !turn.status.is_final() {
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(match turn.state {
-                    TurnState::Thinking => localized!("Thinking", "思考中"),
-                    TurnState::Streaming => localized!("Writing", "生成中"),
-                    TurnState::AwaitingHost => {
+                RichText::new(match turn.status {
+                    TurnStatus::Thinking => localized!("Thinking", "思考中"),
+                    TurnStatus::Streaming => localized!("Writing", "生成中"),
+                    TurnStatus::AwaitingHost => {
                         localized!("Waiting for the workspace", "等待工作区")
                     }
-                    TurnState::Repairing => localized!("Adjusting the proposal", "调整方案中"),
-                    TurnState::Finished => "",
+                    TurnStatus::Repairing => localized!("Adjusting the proposal", "调整方案中"),
+                    TurnStatus::Succeeded
+                    | TurnStatus::Failed
+                    | TurnStatus::Cancelled
+                    | TurnStatus::TimedOut
+                    | TurnStatus::BudgetExceeded => "",
                 })
                 .small()
                 .color(theme::TEXT_DIM),

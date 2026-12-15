@@ -513,7 +513,7 @@ fn dropping_the_turn_handle_cancels_the_turn_and_frees_the_session() {
     let (runtime, provider, session_id, handle) = turn_waiting_for_the_model();
     drop(handle);
     let status = || runtime.conversation(&session_id).unwrap().turns[0].status;
-    wait_until(|| status() != TurnStatus::Running);
+    wait_until(|| status().is_final());
     assert_eq!(status(), TurnStatus::Cancelled);
     assert!(model_call_was_cancelled(&provider));
     assert_eq!(run_turn(&runtime, &session_id, "again").text, "next");

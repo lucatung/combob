@@ -107,14 +107,23 @@ pub struct TurnRequest {
     pub cancellation: Cancellation,
 }
 
-/// How a turn ended, or `Running` while it has not.
+/// Where a turn is in its lifecycle: what a running turn is doing, or how it ended.
 ///
-/// The status follows from the [`AgentError`] code that stopped the turn: `cancelled`,
-/// `turn_timeout`, and the budget codes map to their own variants and every other error is
-/// `Failed`. A per-call `request_timeout` is therefore `Failed`, not `TimedOut`.
+/// A turn starts in `Thinking` and moves through the running statuses until one final status is
+/// set, which never changes. The final status follows from the [`AgentError`] code that stopped
+/// the turn: `cancelled`, `turn_timeout`, and the budget codes map to their own variants and every
+/// other error is `Failed`. A per-call `request_timeout` is therefore `Failed`, not `TimedOut`.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
 pub enum TurnStatus {
-    Running,
+    /// Preparing context or waiting for the model's first output.
+    Thinking,
+    /// Receiving text or reasoning deltas from the model.
+    Streaming,
+    /// A proposal was published and the turn waits for the host's outcome.
+    AwaitingHost,
+    /// A malformed response or failed action was fed back to the model for another attempt.
+    Repairing,
     Succeeded,
     Failed,
     Cancelled,
@@ -124,19 +133,18 @@ pub enum TurnStatus {
     BudgetExceeded,
 }
 
-/// What a running turn is currently doing, for progress displays.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub enum TurnState {
-    /// Preparing context or waiting for the model's first output.
-    Thinking,
-    /// Receiving text or reasoning deltas from the model.
-    Streaming,
-    /// A proposal was published and the turn waits for the host's outcome.
-    AwaitingHost,
-    /// A malformed response or failed action was fed back to the model for another attempt.
-    Repairing,
-    Finished,
+impl TurnStatus {
+    /// Whether the turn has ended, so its status will not change again.
+    pub fn is_final(self) -> bool {
+        matches!(
+            self,
+            Self::Succeeded
+                | Self::Failed
+                | Self::Cancelled
+                | Self::TimedOut
+                | Self::BudgetExceeded
+        )
+    }
 }
 
 /// The transcript's view of one tool call the model proposed.
@@ -177,7 +185,6 @@ pub struct TranscriptMessage {
 pub struct TurnRecord {
     pub turn_id: String,
     pub status: TurnStatus,
-    pub state: TurnState,
     /// The user message first, then one assistant message per model call.
     pub messages: Vec<TranscriptMessage>,
     pub model_calls: usize,
@@ -890,8 +897,7 @@ impl AgentEngine {
             agents: self.clone(),
             record: TurnRecord {
                 turn_id: turn_id.clone(),
-                status: TurnStatus::Running,
-                state: TurnState::Thinking,
+                status: TurnStatus::Thinking,
                 messages: vec![TranscriptMessage {
                     message_id: format!("{turn_id}_user"),
                     role: "user".into(),
@@ -1099,7 +1105,6 @@ impl TurnRunner {
                 _ => TurnStatus::Failed,
             },
         };
-        self.record.state = TurnState::Finished;
         self.sync_conversation();
         if let Ok(mut sessions) = self.agents.sessions.lock()
             && let Some(session) = sessions.get_mut(&self.request.session_id)
@@ -1159,8 +1164,8 @@ impl TurnRunner {
             .record_turn(self.record.clone());
     }
 
-    fn state(&mut self, state: TurnState) {
-        self.record.state = state;
+    fn status(&mut self, status: TurnStatus) {
+        self.record.status = status;
         self.sync_conversation();
     }
 
@@ -1176,7 +1181,7 @@ impl TurnRunner {
         }
         self.consecutive_repairs += 1;
         self.record.repairs += 1;
-        self.state(TurnState::Repairing);
+        self.status(TurnStatus::Repairing);
         Ok(())
     }
 
@@ -1207,7 +1212,7 @@ impl TurnRunner {
             if self.record.model_calls >= self.config.limits.max_model_calls {
                 return Err(AgentError::new("budget", "model request limit reached"));
             }
-            self.state(TurnState::Thinking);
+            self.status(TurnStatus::Thinking);
             let input = self.snapshot_transcript()?;
             let instructions = self.instructions();
             self.record.model_calls += 1;
@@ -1290,7 +1295,7 @@ impl TurnRunner {
                         request_id: None,
                         result: None,
                     });
-                self.state(TurnState::AwaitingHost);
+                self.status(TurnStatus::AwaitingHost);
                 let result = self.action(&call, &action_id).await;
                 let result = match result {
                     Ok(result) => result,
@@ -1742,8 +1747,8 @@ impl TurnRunner {
     /// Appends a streamed fragment to the current assistant message and updates the live
     /// conversation.
     fn delta(&mut self, text: String, reasoning: bool) {
-        if self.record.state != TurnState::Streaming {
-            self.record.state = TurnState::Streaming;
+        if self.record.status != TurnStatus::Streaming {
+            self.record.status = TurnStatus::Streaming;
         }
         let message = self
             .record

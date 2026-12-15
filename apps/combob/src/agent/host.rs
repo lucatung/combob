@@ -560,17 +560,10 @@ fn turn_status_text(result: Result<TurnStatus, (TurnStatus, String)>) -> Localiz
         Ok(status) => turn_status(status).into(),
         Err((status, error)) => {
             eprintln!("{error}");
-            let (english, chinese) = match status {
-                TurnStatus::Running => ("Running", "运行中"),
-                TurnStatus::Succeeded => ("Succeeded", "成功"),
-                TurnStatus::Failed => ("Failed", "失败"),
-                TurnStatus::Cancelled => ("Cancelled", "已取消"),
-                TurnStatus::TimedOut => ("TimedOut", "已超时"),
-                TurnStatus::BudgetExceeded => ("BudgetExceeded", "超出预算"),
-            };
+            let label = turn_status(status);
             LocalizedDynamicText::new(
-                format!("Error: {english}: {error}"),
-                format!("错误：{chinese}：{error}"),
+                format!("Error: {}: {error}", label.english),
+                format!("错误：{}：{error}", label.chinese),
             )
         }
     }
@@ -587,10 +580,13 @@ fn model_count(count: usize) -> LocalizedDynamicText {
     }
 }
 
-/// The interface text for how a turn ended.
+/// The interface text for a turn status.
 fn turn_status(status: TurnStatus) -> LocalizedText {
     match status {
-        TurnStatus::Running => LocalizedText::new("Running", "运行中"),
+        TurnStatus::Thinking
+        | TurnStatus::Streaming
+        | TurnStatus::AwaitingHost
+        | TurnStatus::Repairing => LocalizedText::new("Running", "运行中"),
         TurnStatus::Succeeded => LocalizedText::new("Succeeded", "成功"),
         TurnStatus::Failed => LocalizedText::new("Failed", "失败"),
         TurnStatus::Cancelled => LocalizedText::new("Cancelled", "已取消"),
