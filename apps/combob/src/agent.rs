@@ -1,4 +1,4 @@
-//! The ComboBee agent integration for the application: descriptors, dispatch, and the agent host.
+//! The Combo-B agent integration for the application: descriptors, dispatch, and the agent host.
 //!
 //! The agent is one part of the platform, so it talks to the application the same way it talks to
 //! any host. [`capabilities`] declares what the agent may propose, [`dispatch`] maps accepted

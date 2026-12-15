@@ -39,7 +39,7 @@ const MAX_ZOOM: f32 = 1.5;
 const GRID_SPACING: f32 = 28.0;
 /// A wire dropped within this many canvas units of an input port connects to it.
 const SNAP_DISTANCE: f32 = 26.0;
-const NODE_CLIPBOARD_TEXT: &str = "\u{1}combobee:node";
+const NODE_CLIPBOARD_TEXT: &str = "\u{1}combob:node";
 
 struct Thumbnail {
     texture: TextureHandle,

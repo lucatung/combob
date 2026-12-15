@@ -1,4 +1,4 @@
-//! Out-of-box vision operations for the ComboBee platform.
+//! Out-of-box vision operations for the Combo-B platform.
 //!
 //! The crate is independent of `combob-agent` and contains no runtime or network code, so the
 //! platform application and external hosts can share it. [`vision2d`] and [`vision3d`] are also

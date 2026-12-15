@@ -23,7 +23,7 @@ use super::operator::ParamValue;
 /// The file extension, without the dot, of a saved workflow.
 pub const EXTENSION: &str = "combob";
 
-const FORMAT: &str = "combobee-workflow";
+const FORMAT: &str = "combob-workflow";
 const VERSION: u32 = 1;
 
 /// Why a workflow could not be saved or loaded.
@@ -32,9 +32,9 @@ pub enum DocumentError {
     Io(io::Error),
     /// The text is not valid JSON or does not have the shape of a saved workflow.
     Syntax(serde_json::Error),
-    /// The file is JSON, but not a ComboBee workflow.
+    /// The file is JSON, but not a Combo-B workflow.
     NotAWorkflow,
-    /// The file was written by a newer version of ComboBee.
+    /// The file was written by a newer version of Combo-B.
     UnsupportedVersion(u32),
     /// The file describes a workflow that [`Workflow`] refuses to build.
     Invalid(WorkflowError),
@@ -45,10 +45,10 @@ impl fmt::Display for DocumentError {
         match self {
             Self::Io(error) => write!(f, "{error}"),
             Self::Syntax(error) => write!(f, "the file is damaged: {error}"),
-            Self::NotAWorkflow => write!(f, "the file is not a ComboBee workflow"),
+            Self::NotAWorkflow => write!(f, "the file is not a Combo-B workflow"),
             Self::UnsupportedVersion(version) => write!(
                 f,
-                "the file uses format version {version}, which this version of ComboBee cannot read"
+                "the file uses format version {version}, which this version of Combo-B cannot read"
             ),
             Self::Invalid(error) => write!(f, "the workflow is invalid: {error}"),
         }
@@ -339,7 +339,7 @@ mod tests {
 
     #[test]
     fn missing_parameters_keep_their_defaults() {
-        let text = r#"{ "format": "combobee-workflow", "version": 1, "next_id": 1,
+        let text = r#"{ "format": "combob-workflow", "version": 1, "next_id": 1,
             "nodes": [{ "id": 1, "operator": "filter.mean", "position": [0, 0] }] }"#;
 
         let workflow = from_json(text).unwrap();
@@ -357,7 +357,7 @@ mod tests {
         ));
         assert!(matches!(
             from_json(
-                r#"{ "format": "combobee-workflow", "version": 2, "next_id": 0, "nodes": [] }"#
+                r#"{ "format": "combob-workflow", "version": 2, "next_id": 0, "nodes": [] }"#
             ),
             Err(DocumentError::UnsupportedVersion(2))
         ));
@@ -367,7 +367,7 @@ mod tests {
     fn invalid_workflows_are_refused() {
         let load = |nodes: &str| {
             from_json(&format!(
-                r#"{{ "format": "combobee-workflow", "version": 1, "next_id": 9, "nodes": {nodes} }}"#
+                r#"{{ "format": "combob-workflow", "version": 1, "next_id": 9, "nodes": {nodes} }}"#
             ))
         };
         let mean = |id: u64, params: &str, inputs: &str| {
@@ -409,7 +409,7 @@ mod tests {
 
     #[test]
     fn saving_replaces_the_file_and_leaves_no_temporary_behind() {
-        let directory = std::env::temp_dir().join(format!("combobee-save-{}", std::process::id()));
+        let directory = std::env::temp_dir().join(format!("combob-save-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join(format!("flow.{EXTENSION}"));
         std::fs::write(&path, "old").unwrap();

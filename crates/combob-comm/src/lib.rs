@@ -1,4 +1,4 @@
-//! Industrial communication transports for ComboBee: TCP, UDP, HTTP/REST, and Serial
+//! Industrial communication transports for Combo-B: TCP, UDP, HTTP/REST, and Serial
 //! (RS-232/RS-485).
 //!
 //! Every transport is synchronous and enforces explicit timeouts, matching the blocking worker

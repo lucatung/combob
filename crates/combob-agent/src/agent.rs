@@ -1,7 +1,7 @@
 //! Turns: one user message, repeated model calls, and one host request per complete tool call.
 //!
-//! ComboBee never runs host operations. A turn validates proposals, publishes requests, and waits
-//! for the host's report before telling the model what happened.
+//! The agent never runs host operations. A turn validates proposals, publishes requests, and
+//! waits for the host's report before telling the model what happened.
 //!
 //! Every turn of every session runs on the runtime's shared worker pool, and its work between
 //! awaits must stay short because it occupies a worker. Multi-step work is not transactional: a
@@ -58,7 +58,7 @@ pub struct AgentLimits {
     /// Optional deadline for the whole turn, measured from when the turn is admitted. `None`
     /// imposes no overall wall-clock cutoff; per-request and host-request timeouts still apply.
     pub turn_timeout: Option<Duration>,
-    /// How long ComboBee waits for the host to settle one capability request.
+    /// How long the agent waits for the host to settle one capability request.
     pub host_request_timeout: Duration,
     /// How long a cancelled turn waits for the host to confirm cancellation of its request.
     pub cancellation_grace: Duration,

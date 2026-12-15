@@ -1,11 +1,11 @@
-# ComboBee settings file.
+# Combo-B settings file.
 #
 # Lookup order:
 #   1. --config <PATH>
-#   2. COMBOBEE_CONFIG environment variable
-#   3. settings.toml next to the combobee executable
-#   4. User config directory (%APPDATA%\combobee\settings.toml on Windows,
-#      ~/.config/combobee/settings.toml on Linux/macOS)
+#   2. COMBOB_CONFIG environment variable
+#   3. settings.toml next to the combob executable
+#   4. User config directory (%APPDATA%\combob\settings.toml on Windows,
+#      ~/.config/combob/settings.toml on Linux/macOS)
 #
 # Every section and key is optional; omitted keys fall back to built-in defaults.
 

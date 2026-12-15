@@ -24,7 +24,7 @@ pub type WakeCallback = Arc<dyn Fn() + Send + Sync>;
 pub enum HostEvent {
     /// A new request to execute (or reject).
     Request(Box<CapabilityRequest>),
-    /// ComboBee wants the host to stop a request it has already received. Sent when the request
+    /// The agent wants the host to stop a request it has already received. Sent when the request
     /// moves to `CancelRequested` or `TimedOut`; the host still reports the outcome.
     CancelRequested {
         key: RequestKey,
@@ -152,7 +152,7 @@ impl HostEventQueue {
             None => Err(RecvTimeoutError::Timeout),
         }
     }
-    /// The callback runs without ComboBee locks held, for example to wake a UI event loop.
+    /// The callback runs without the agent's locks held, for example to wake a UI event loop.
     ///
     /// A burst of events may run the callback once per event, so it should be cheap and
     /// idempotent; posting one user event or requesting one redraw is enough.

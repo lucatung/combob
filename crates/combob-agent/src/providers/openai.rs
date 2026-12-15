@@ -52,7 +52,7 @@ impl OpenAiConfig {
 /// A [`ModelProvider`] for OpenAI's stateless Responses API (`POST /responses` with `store: false`).
 ///
 /// Construction validates the settings without touching the network; `models` and `check` block
-/// the calling thread, and streams are driven by ComboBee's event loop. The model list comes from
+/// the calling thread, and streams are driven by the agent's event loop. The model list comes from
 /// `/v1/models`, which also includes models that do not serve the Responses API; hosts should let
 /// users choose instead of taking the first entry.
 ///

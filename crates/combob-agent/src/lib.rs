@@ -1,10 +1,10 @@
-//! Host-mediated agent orchestration for the ComboBee vision platform, with bundled model providers.
+//! Host-mediated agent orchestration for the Combo-B vision platform, with bundled model providers.
 //!
 //! The host describes selected operations as declarative [`capability`] descriptors; the model
-//! proposes [`CapabilityRequest`](broker::CapabilityRequest)s against them, ComboBee validates and
-//! publishes each one, and the host decides whether and how to execute it and reports the outcome.
-//! ComboBee never executes host code and never owns host state. Start at [`runtime`]; [`agent`]
-//! explains how a turn runs, and [`providers`] covers the bundled adapters.
+//! proposes [`CapabilityRequest`](broker::CapabilityRequest)s against them, the agent validates
+//! and publishes each one, and the host decides whether and how to execute it and reports the
+//! outcome. The agent never executes host code and never owns host state. Start at [`runtime`];
+//! [`agent`] explains how a turn runs, and [`providers`] covers the bundled adapters.
 
 pub mod agent;
 pub mod broker;

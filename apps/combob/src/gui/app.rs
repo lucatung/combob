@@ -139,7 +139,7 @@ impl App {
             if self.smoke_frames == SMOKE_FRAMES {
                 let seconds = start.elapsed().as_secs_f64();
                 println!(
-                    "combobee smoke: frames={} elapsed_s={seconds:.3} fps={:.1} adapter={}",
+                    "combob smoke: frames={} elapsed_s={seconds:.3} fps={:.1} adapter={}",
                     self.smoke_frames,
                     f64::from(self.smoke_frames - 1) / seconds,
                     renderer.adapter_name
@@ -179,7 +179,7 @@ impl ApplicationHandler<UserEvent> for App {
             let window = Arc::new(
                 event_loop.create_window(
                     Window::default_attributes()
-                        .with_title("ComboBee")
+                        .with_title("Combo-B")
                         .with_window_icon(icon::window_icon())
                         .with_theme(Some(winit::window::Theme::Dark))
                         .with_inner_size(window_size(event_loop)),

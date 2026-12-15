@@ -189,7 +189,7 @@ pub enum ModelErrorClass {
     Cancelled,
     /// The request's time limit expired.
     Timeout,
-    /// A fault inside ComboBee rather than the provider.
+    /// A fault inside the agent rather than the provider.
     Internal,
 }
 
@@ -199,7 +199,7 @@ pub struct ModelError {
     pub class: ModelErrorClass,
     /// Bundled adapters never include URLs, headers, or HTTP bodies in it.
     pub message: String,
-    /// Whether repeating the request might succeed. It is only a hint; ComboBee never retries.
+    /// Whether repeating the request might succeed. It is only a hint; the agent never retries.
     pub retryable: bool,
 }
 
@@ -283,8 +283,8 @@ pub trait ModelProvider: Send + Sync {
 
 /// Parks the current thread until the stream yields its next event or ends.
 ///
-/// A convenience for tests and tools that consume a [`ModelStream`] outside ComboBee's agent
-/// threads; it must not be called on one of them or inside async contexts.
+/// A convenience for tests and tools that consume a [`ModelStream`] outside the agent's threads;
+/// it must not be called on one of them or inside async contexts.
 pub fn next_event_blocking(stream: &mut dyn ModelStream) -> Option<Result<ModelEvent, ModelError>> {
     block_on(std::future::poll_fn(|cx| stream.poll_next(cx)))
 }

@@ -1,7 +1,7 @@
 //! System fonts for egui, which is built without its bundled fonts.
 //!
 //! The first installed candidate is the primary font; any character it lacks is taken from the
-//! first later candidate that has it. Fonts are loaded only when first needed. Set `COMBOBEE_FONT`
+//! first later candidate that has it. Fonts are loaded only when first needed. Set `COMBOB_FONT`
 //! to put a font file first.
 
 use std::collections::HashMap;
@@ -86,7 +86,7 @@ pub fn install(context: &Context) {
 
 /// The fonts to try, in priority order, whether or not they exist.
 fn candidates() -> Vec<PathBuf> {
-    std::env::var_os("COMBOBEE_FONT")
+    std::env::var_os("COMBOB_FONT")
         .map(PathBuf::from)
         .into_iter()
         .chain(system_fonts())
@@ -154,7 +154,7 @@ mod tests {
 
     fn temp_directory(name: &str) -> PathBuf {
         let directory =
-            std::env::temp_dir().join(format!("combobee-fonts-{}-{name}", std::process::id()));
+            std::env::temp_dir().join(format!("combob-fonts-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         directory
     }

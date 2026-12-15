@@ -35,7 +35,7 @@ impl Default for OllamaConfig {
 /// A [`ModelProvider`] for a local Ollama server's Responses API (`POST /v1/responses`).
 ///
 /// Construction validates the settings without touching the network; `models` and `check` block
-/// the calling thread, and streams are driven by ComboBee's event loop. No credentials are sent;
+/// the calling thread, and streams are driven by the agent's event loop. No credentials are sent;
 /// picking a model is how a host picks the local weights. The model list comes from the server, so
 /// nothing here assumes a name or a tag.
 pub struct OllamaProvider {

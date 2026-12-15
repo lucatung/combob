@@ -1,9 +1,9 @@
 //! Provider configuration, agent sessions, and turn lifecycle.
 //!
-//! [`AgentHost`] is the UI thread's handle to ComboBee: it opens sessions, starts turns, lists the
-//! provider's models, and checks the provider. Blocking calls run on the Tokio blocking pool and
-//! report back through a channel plus a wake callback, so the UI never waits on the network; the
-//! runtime's host event queue shares that callback.
+//! [`AgentHost`] is the UI thread's handle to the agent runtime: it opens sessions, starts turns,
+//! lists the provider's models, and checks the provider. Blocking calls run on the Tokio blocking
+//! pool and report back through a channel plus a wake callback, so the UI never waits on the
+//! network; the runtime's host event queue shares that callback.
 //!
 //! Sessions live in memory only, and the application shows a single chat, so connecting a new
 //! session shuts the previous runtime down and discards its history. The workflow survives session
@@ -23,7 +23,7 @@ use combob_utils::i18n::{LocalizedDynamicText, LocalizedText};
 use crate::config::AppConfig;
 
 const HOST_INSTRUCTIONS: &str = "\
-You operate the ComboBee vision workspace by proposing tool calls. The workspace is a graph of \
+You operate the Combo-B vision workspace by proposing tool calls. The workspace is a graph of \
 image operators: sources produce images, filters transform them, and every node has numbered \
 identity, parameters, and one image output. Call workflow.list_operators to learn the operator \
 ids and their parameters, and workflow.get_state before editing and whenever you need to confirm \
@@ -68,7 +68,7 @@ impl std::fmt::Display for ProviderChoice {
 pub struct Options {
     /// Render a fixed number of frames, report the frame rate, then exit.
     pub smoke: bool,
-    /// Optional path to a TOML configuration file, overriding `COMBOBEE_CONFIG` and the default
+    /// Optional path to a TOML configuration file, overriding `COMBOB_CONFIG` and the default
     /// user config location.
     pub config: Option<PathBuf>,
 }
@@ -77,7 +77,7 @@ pub struct Options {
 #[command(
     name = "combob",
     version,
-    about = "ComboBee vision platform application",
+    about = "Combo-B vision platform application",
     after_help = "Starts offline. Connect and Send/check explicitly in the chat panel."
 )]
 struct Arguments {
@@ -457,7 +457,7 @@ impl AgentHost {
         Ok(())
     }
 
-    /// Cancels the running turn, if any. ComboBee also asks the application to cancel the turn's
+    /// Cancels the running turn, if any. The agent also asks the application to cancel the turn's
     /// current request; the turn still ends through [`AgentHost::poll`].
     pub fn stop_turn(&self) {
         if let Some(turn) = &self.turn {

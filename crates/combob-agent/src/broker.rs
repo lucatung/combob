@@ -41,7 +41,7 @@ pub enum RequestStatus {
     AwaitingApproval,
     /// The host started executing the operation.
     Running,
-    /// ComboBee asked the host to stop (turn or session cancelled, shutdown). The host must still
+    /// The agent asked the host to stop (turn or session cancelled, shutdown). The host must still
     /// report the final outcome.
     CancelRequested,
     /// The host succeeded and the output was within the size limit.
@@ -67,7 +67,7 @@ impl RequestStatus {
         )
     }
 
-    /// The host still owns the request and ComboBee is waiting for its outcome.
+    /// The host still owns the request and the agent is waiting for its outcome.
     pub fn is_outstanding(self) -> bool {
         matches!(
             self,
@@ -200,7 +200,7 @@ impl HostReport {
     }
 }
 
-/// Why ComboBee asked the host to stop a request.
+/// Why the agent asked the host to stop a request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CancelReason {
@@ -231,9 +231,9 @@ pub struct CapabilityRequest {
     /// The proposal that caused this request.
     pub causation_id: Option<String>,
     pub created_at: Timestamp,
-    /// When ComboBee stops waiting and marks the request `TimedOut`.
+    /// When the agent stops waiting and marks the request `TimedOut`.
     pub deadline: Timestamp,
-    /// Signalled when ComboBee asks the host to stop; the host still reports the final outcome.
+    /// Signalled when the agent asks the host to stop; the host still reports the final outcome.
     #[serde(skip)]
     pub cancellation: Cancellation,
     #[serde(skip)]
@@ -252,7 +252,7 @@ impl CapabilityRequest {
         self.responder.clone()
     }
 
-    /// Reads the input as the type the capability's schema was built from. ComboBee has already
+    /// Reads the input as the type the capability's schema was built from. The agent has already
     /// validated it, so an error here means the schema and the type disagree; report it as a
     /// rejection.
     pub fn input_as<T: serde::de::DeserializeOwned>(&self) -> Result<T, HostError> {
@@ -336,7 +336,7 @@ impl fmt::Debug for Responder {
     }
 }
 
-/// A snapshot of a request as ComboBee knows it, available through inspection.
+/// A snapshot of a request as the agent knows it, available through inspection.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RequestRecord {
     pub request_id: String,
@@ -356,12 +356,12 @@ pub struct RequestRecord {
     pub progress: Option<Progress>,
     /// Set only when the request completed successfully.
     pub output: Option<Json>,
-    /// Set for rejection, failure, and indeterminate outcomes, and when ComboBee itself settles
+    /// Set for rejection, failure, and indeterminate outcomes, and when the agent itself settles
     /// the request (`protocol_error`).
     pub error: Option<HostError>,
-    /// The first reason ComboBee asked the host to stop; later reasons do not replace it.
+    /// The first reason the agent asked the host to stop; later reasons do not replace it.
     pub cancel_reason: Option<CancelReason>,
-    /// The host reported after ComboBee stopped waiting.
+    /// The host reported after the agent stopped waiting.
     pub late: bool,
     pub created_at: Timestamp,
     pub deadline: Timestamp,
@@ -558,7 +558,7 @@ impl RequestHandle {
         self.slot.poll_settled(cx)
     }
 
-    /// Waits until the host settles the request or ComboBee stops waiting for it.
+    /// Waits until the host settles the request or the agent stops waiting for it.
     #[cfg(test)]
     pub fn settled(&self) -> RequestRecord {
         struct Unpark(std::thread::Thread);
@@ -963,7 +963,7 @@ fn transition(
         from,
         report: report.name(),
     };
-    // ComboBee stopped waiting, but the host may still be working. Non-terminal reports are
+    // The agent stopped waiting, but the host may still be working. Non-terminal reports are
     // then recorded without reviving the status, and a final one is accepted and marked late.
     let ended_waiting = matches!(from, S::TimedOut | S::Indeterminate);
     let mut violation = None;

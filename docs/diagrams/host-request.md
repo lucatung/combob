@@ -1,6 +1,6 @@
 # Host request
 
-**Combo Bee** validates and publishes a request; the host decides whether and how to execute it and reports the outcome. Events flow to the host on a one-way queue, and the host answers by reporting back through the runtime, which applies the report at once. The agent waits for a settled record before continuing.
+The agent validates and publishes a request; the host decides whether and how to execute it and reports the outcome. Events flow to the host on a one-way queue, and the host answers by reporting back through the runtime, which applies the report at once. The agent waits for a settled record before continuing.
 
 ```mermaid
 sequenceDiagram
@@ -15,7 +15,7 @@ sequenceDiagram
         Broker-->>Agent: Validation error (never reaches the host)
     else Valid
         Broker->>Queue: Check for room, then push CapabilityRequest
-        Queue-->>Host: "Wake callback, outside Combo Bee locks"
+        Queue-->>Host: "Wake callback, outside the agent's locks"
         Host->>Queue: try_recv / drain / recv / poll_recv
         Host->>Host: Check application state, references, and policy
         alt Host declines

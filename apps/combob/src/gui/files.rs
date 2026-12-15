@@ -94,7 +94,7 @@ impl Files {
             |name| name.to_string_lossy(),
         );
         let star = if self.is_dirty(workflow) { "*" } else { "" };
-        format!("{name}{star} - ComboBee")
+        format!("{name}{star} - Combo-B")
     }
 
     /// Starts a new empty workflow, after asking about unsaved changes.
@@ -294,7 +294,7 @@ impl Files {
         let mut dialog = AsyncFileDialog::new()
             .set_title(localized!("Open workflow", "打开工作流"))
             .add_filter(
-                localized!("ComboBee workflow", "ComboBee 工作流"),
+                localized!("Combo-B workflow", "Combo-B 工作流"),
                 &[EXTENSION],
             );
         if let Some(directory) = self.path.as_deref().and_then(Path::parent) {
@@ -314,7 +314,7 @@ impl Files {
             .set_title(localized!("Save workflow", "保存工作流"))
             .set_file_name(file_name)
             .add_filter(
-                localized!("ComboBee workflow", "ComboBee 工作流"),
+                localized!("Combo-B workflow", "Combo-B 工作流"),
                 &[EXTENSION],
             );
         if let Some(directory) = self.path.as_deref().and_then(Path::parent) {

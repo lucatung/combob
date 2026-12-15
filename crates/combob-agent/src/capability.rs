@@ -25,7 +25,7 @@ pub const SCHEMA_DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
 /// `..CapabilityDescriptor::default()` for metadata that matches the defaults: no cancellation or
 /// progress.
 ///
-/// `supports_cancellation` and `supports_progress` are metadata for the host; ComboBee does not
+/// `supports_cancellation` and `supports_progress` are metadata for the host; the agent does not
 /// act on them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CapabilityDescriptor {

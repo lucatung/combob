@@ -24,7 +24,7 @@ use crate::agent::host::ProviderChoice;
 /// Default configuration template shipped with the application and embedded in the binary.
 pub const DEFAULT_SETTINGS_TOML: &str = include_str!("../settings.toml");
 
-/// Top-level TOML configuration for ComboBee.
+/// Top-level TOML configuration for Combo-B.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -77,10 +77,10 @@ impl AppConfig {
     /// Loads configuration in precedence order:
     ///
     /// 1. `explicit_path` (CLI `--config`)
-    /// 2. `COMBOBEE_CONFIG` environment variable
+    /// 2. `COMBOB_CONFIG` environment variable
     /// 3. `settings.toml` next to the current executable
-    /// 4. Platform user config path (`%APPDATA%\combobee\settings.toml` on Windows,
-    ///    `$XDG_CONFIG_HOME/combobee/settings.toml` or `~/.config/combobee/settings.toml` on Unix)
+    /// 4. Platform user config path (`%APPDATA%\combob\settings.toml` on Windows,
+    ///    `$XDG_CONFIG_HOME/combob/settings.toml` or `~/.config/combob/settings.toml` on Unix)
     ///
     /// When no explicit path is given and neither (3) nor (4) exists, writes
     /// [`DEFAULT_SETTINGS_TOML`] to the user config path if `create_default` is `true` (ignoring
@@ -97,7 +97,7 @@ impl AppConfig {
     /// Loads configuration and returns the path to save future edits to.
     ///
     /// The returned path is present whenever a path-based config source is available. A missing
-    /// explicit path or `COMBOBEE_CONFIG` path is still an error.
+    /// explicit path or `COMBOB_CONFIG` path is still an error.
     ///
     /// # Errors
     ///
@@ -109,7 +109,7 @@ impl AppConfig {
         if let Some(path) = explicit_path {
             return Self::load_file(path).map(|config| (config, Some(path.to_owned())));
         }
-        if let Some(env_path) = std::env::var_os("COMBOBEE_CONFIG").filter(|v| !v.is_empty()) {
+        if let Some(env_path) = std::env::var_os("COMBOB_CONFIG").filter(|v| !v.is_empty()) {
             let path = PathBuf::from(env_path);
             let config = Self::load_file(&path)?;
             return Ok((config, Some(path)));
@@ -349,26 +349,26 @@ pub fn exe_settings_path() -> Option<PathBuf> {
         .and_then(|exe| exe.parent().map(|dir| dir.join("settings.toml")))
 }
 
-/// Platform default settings path (`%APPDATA%\combobee\settings.toml` on Windows,
-/// `$XDG_CONFIG_HOME/combobee/settings.toml` or `~/.config/combobee/settings.toml` on Unix).
+/// Platform default settings path (`%APPDATA%\combob\settings.toml` on Windows,
+/// `$XDG_CONFIG_HOME/combob/settings.toml` or `~/.config/combob/settings.toml` on Unix).
 pub fn default_settings_path() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         std::env::var_os("APPDATA")
             .filter(|v| !v.is_empty())
-            .map(|dir| PathBuf::from(dir).join("combobee").join("settings.toml"))
+            .map(|dir| PathBuf::from(dir).join("combob").join("settings.toml"))
     }
     #[cfg(not(windows))]
     {
         if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-            return Some(PathBuf::from(xdg).join("combobee").join("settings.toml"));
+            return Some(PathBuf::from(xdg).join("combob").join("settings.toml"));
         }
         std::env::var_os("HOME")
             .filter(|v| !v.is_empty())
             .map(|home| {
                 PathBuf::from(home)
                     .join(".config")
-                    .join("combobee")
+                    .join("combob")
                     .join("settings.toml")
             })
     }

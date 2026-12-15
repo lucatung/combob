@@ -21,7 +21,7 @@ use serde_json::{Value as Json, json};
 
 use super::capabilities::{AddNodeInput, ConnectInput, DisconnectInput, NodeInput, SetParamInput};
 
-/// Bounds the size of a result, which ComboBee limits to 64 KiB, however large the workflow is.
+/// Bounds the size of a result, which the agent limits to 64 KiB, however large the workflow is.
 const MAX_LISTED_NODES: usize = 150;
 
 fn rejection(code: &str, message: impl Into<String>) -> HostError {
@@ -58,7 +58,7 @@ struct PendingRun {
     responder: Responder,
 }
 
-/// Maps ComboBee host requests onto the workbench.
+/// Maps the agent's host requests onto the workbench.
 ///
 /// All methods must be called on the UI thread, the one that edits the workbench.
 #[derive(Default)]

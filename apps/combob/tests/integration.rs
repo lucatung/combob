@@ -417,7 +417,7 @@ async fn a_run_while_live_is_rejected_and_failed_nodes_are_reported() {
 async fn a_proposal_outside_the_schema_is_never_applied() {
     let mut fixture = Fixture::new();
     fixture.connect(vec![
-        // "filter.sharpen" is not in the schema's list of operators, so ComboBee rejects the
+        // "filter.sharpen" is not in the schema's list of operators, so the agent rejects the
         // proposal before it reaches the dispatcher and feeds the reason back for a repair.
         action("workflow__add_node", json!({"operator": "filter.sharpen"})),
         reply("I cannot do that."),

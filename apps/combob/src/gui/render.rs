@@ -48,7 +48,7 @@ impl Renderer {
         let adapter_name = format!("{} ({:?})", info.name, info.backend);
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
-                label: Some("ComboBee"),
+                label: Some("Combo-B"),
                 memory_hints: wgpu::MemoryHints::MemoryUsage,
                 ..Default::default()
             })

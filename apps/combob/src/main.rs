@@ -1,4 +1,4 @@
-//! The `combob` binary: the ComboBee desktop application.
+//! The `combob` binary: the Combo-B desktop application.
 //!
 //! `main` parses options, creates the event loop, the Tokio runtime, and the agent host, and hands
 //! them to the winit [`App`]. Everything that must reach the UI thread from elsewhere goes through
@@ -45,7 +45,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let proxy = event_loop.create_proxy();
     let executor = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
-        .thread_name("combobee-async")
+        .thread_name("combob-async")
         .enable_all()
         .build()?;
     // Coalesce wakes so fast live runs do not flood the UI event queue.

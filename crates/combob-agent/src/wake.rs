@@ -1,4 +1,4 @@
-//! The waker bookkeeping shared by ComboBee's hand-written futures.
+//! The waker bookkeeping shared by the agent's hand-written futures.
 
 use std::sync::Mutex;
 use std::task::Waker;

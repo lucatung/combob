@@ -1043,7 +1043,7 @@ impl Engine {
             wake,
         });
         let worker = std::thread::Builder::new()
-            .name("combobee-engine".into())
+            .name("combob-engine".into())
             .spawn({
                 let shared = shared.clone();
                 move || work(receiver, &shared)
@@ -1476,8 +1476,7 @@ mod tests {
 
     #[test]
     fn a_source_that_ends_blocks_its_dependents_and_marks_the_report() {
-        let directory =
-            std::env::temp_dir().join(format!("combobee-engine-{}", std::process::id()));
+        let directory = std::env::temp_dir().join(format!("combob-engine-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join("one.png");
         let image = Mat::new(4, 4, 3, vec![0u8; 48]).unwrap();
@@ -1597,7 +1596,7 @@ mod tests {
     #[test]
     fn a_live_run_stops_by_itself_when_a_source_ends() {
         let directory =
-            std::env::temp_dir().join(format!("combobee-engine-live-{}", std::process::id()));
+            std::env::temp_dir().join(format!("combob-engine-live-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join("one.png");
         let image = Mat::new(4, 4, 3, vec![0u8; 48]).unwrap();

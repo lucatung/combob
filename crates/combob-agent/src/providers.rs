@@ -80,7 +80,7 @@ pub enum HttpTransportError {
     Network,
 }
 
-/// A one-shot HTTP request in flight, resolved when polled by ComboBee's event loop or a
+/// A one-shot HTTP request in flight, resolved when polled by the agent's event loop or a
 /// synchronous convenience such as [`ModelProvider::models`].
 pub type HttpSendFuture =
     Pin<Box<dyn Future<Output = Result<HttpResponse, HttpTransportError>> + Send>>;
@@ -112,7 +112,7 @@ pub struct HttpResponse {
 ///
 /// Keeping HTTP I/O behind an object-safe trait lets tests inject mock responses without opening
 /// sockets, and lets hosts with custom network stacks supply their own transport. Implementations
-/// return a future instead of blocking; ComboBee drives it on its internal event loop.
+/// return a future instead of blocking; the agent drives it on its internal event loop.
 #[cfg_attr(test, mockall::automock)]
 pub trait HttpClient: Send + Sync {
     /// Starts `request` and returns a future that resolves once the response head arrives.

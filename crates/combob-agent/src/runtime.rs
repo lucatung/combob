@@ -397,7 +397,7 @@ impl Executor {
     pub(crate) fn start(worker_threads: usize) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(worker_threads)
-            .thread_name("combobee-worker")
+            .thread_name("combob-worker")
             .enable_all()
             .build()
             .expect("failed to build the agent executor");
@@ -481,7 +481,7 @@ pub(crate) fn fallback_tokio_handle() -> tokio::runtime::Handle {
         .get_or_init(|| {
             tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(1)
-                .thread_name("combobee-fallback")
+                .thread_name("combob-fallback")
                 .enable_all()
                 .build()
                 .expect("failed to build the fallback Tokio runtime")

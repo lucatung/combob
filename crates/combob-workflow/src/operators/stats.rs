@@ -521,7 +521,7 @@ mod tests {
 
     #[test]
     fn image_stats_threshold_check_and_csv_json_writers_work_end_to_end() {
-        let dir = std::env::temp_dir().join("combobee-stats-test");
+        let dir = std::env::temp_dir().join("combob-stats-test");
         let _ = fs::create_dir_all(&dir);
         let csv_path = dir.join("report.csv");
         let json_path = dir.join("report.json");

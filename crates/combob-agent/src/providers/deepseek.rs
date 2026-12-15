@@ -52,7 +52,7 @@ impl DeepSeekConfig {
 /// A [`ModelProvider`] for DeepSeek's stateless Responses API (`POST /responses`).
 ///
 /// Construction validates the settings without touching the network; `models` and `check` block
-/// the calling thread, and streams are driven by ComboBee's event loop.
+/// the calling thread, and streams are driven by the agent's event loop.
 pub struct DeepSeekProvider {
     endpoint: Endpoint,
     auth: String,
