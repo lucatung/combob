@@ -35,59 +35,59 @@ impl Icon {
         match self {
             Self::Play => (
                 "bytes://combob/icons/play.svg",
-                include_bytes!("../../assets/icon_play.svg"),
+                include_bytes!("../../assets/icons/icon_play.svg"),
             ),
             Self::Stop => (
                 "bytes://combob/icons/stop.svg",
-                include_bytes!("../../assets/icon_stop.svg"),
+                include_bytes!("../../assets/icons/icon_stop.svg"),
             ),
             Self::Live => (
                 "bytes://combob/icons/live.svg",
-                include_bytes!("../../assets/icon_live.svg"),
+                include_bytes!("../../assets/icons/icon_live.svg"),
             ),
             Self::Fit => (
                 "bytes://combob/icons/fit.svg",
-                include_bytes!("../../assets/icon_fit.svg"),
+                include_bytes!("../../assets/icons/icon_fit.svg"),
             ),
             Self::Plus => (
                 "bytes://combob/icons/plus.svg",
-                include_bytes!("../../assets/icon_plus.svg"),
+                include_bytes!("../../assets/icons/icon_plus.svg"),
             ),
             Self::Undo => (
                 "bytes://combob/icons/undo.svg",
-                include_bytes!("../../assets/icon_undo.svg"),
+                include_bytes!("../../assets/icons/icon_undo.svg"),
             ),
             Self::Redo => (
                 "bytes://combob/icons/redo.svg",
-                include_bytes!("../../assets/icon_redo.svg"),
+                include_bytes!("../../assets/icons/icon_redo.svg"),
             ),
             Self::New => (
                 "bytes://combob/icons/new.svg",
-                include_bytes!("../../assets/icon_new.svg"),
+                include_bytes!("../../assets/icons/icon_new.svg"),
             ),
             Self::Open => (
                 "bytes://combob/icons/open.svg",
-                include_bytes!("../../assets/icon_open.svg"),
+                include_bytes!("../../assets/icons/icon_open.svg"),
             ),
             Self::Save => (
                 "bytes://combob/icons/save.svg",
-                include_bytes!("../../assets/icon_save.svg"),
+                include_bytes!("../../assets/icons/icon_save.svg"),
             ),
             Self::SaveAs => (
                 "bytes://combob/icons/save_as.svg",
-                include_bytes!("../../assets/icon_save_as.svg"),
+                include_bytes!("../../assets/icons/icon_save_as.svg"),
             ),
             Self::Settings => (
                 "bytes://combob/icons/settings.svg",
-                include_bytes!("../../assets/icon_settings.svg"),
+                include_bytes!("../../assets/icons/icon_settings.svg"),
             ),
             Self::Sun => (
                 "bytes://combob/icons/sun.svg",
-                include_bytes!("../../assets/icon_sun.svg"),
+                include_bytes!("../../assets/icons/icon_sun.svg"),
             ),
             Self::Moon => (
                 "bytes://combob/icons/moon.svg",
-                include_bytes!("../../assets/icon_moon.svg"),
+                include_bytes!("../../assets/icons/icon_moon.svg"),
             ),
         }
     }
