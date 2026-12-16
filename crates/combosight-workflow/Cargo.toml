@@ -1,0 +1,11 @@
+[package]
+name = "combosight-workflow"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+combosight-comm = { path = "../combosight-comm" }
+combosight-utils = { path = "../combosight-utils" }
+combosight-vision = { path = "../combosight-vision" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

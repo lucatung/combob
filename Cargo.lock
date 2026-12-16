@@ -663,16 +663,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "combob"
+name = "combosight"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
  "clap",
- "combob-agent",
- "combob-comm",
- "combob-utils",
- "combob-vision",
- "combob-workflow",
+ "combosight-agent",
+ "combosight-comm",
+ "combosight-utils",
+ "combosight-vision",
+ "combosight-workflow",
  "egui",
  "egui-wgpu",
  "egui-winit",
@@ -691,7 +691,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "combob-agent"
+name = "combosight-agent"
 version = "0.1.0"
 dependencies = [
  "jsonschema",
@@ -705,7 +705,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "combob-comm"
+name = "combosight-comm"
 version = "0.1.0"
 dependencies = [
  "serial2",
@@ -713,11 +713,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "combob-utils"
+name = "combosight-utils"
 version = "0.1.0"
 
 [[package]]
-name = "combob-vision"
+name = "combosight-vision"
 version = "0.1.0"
 dependencies = [
  "image",
@@ -727,12 +727,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "combob-workflow"
+name = "combosight-workflow"
 version = "0.1.0"
 dependencies = [
- "combob-comm",
- "combob-utils",
- "combob-vision",
+ "combosight-comm",
+ "combosight-utils",
+ "combosight-vision",
  "serde",
  "serde_json",
 ]

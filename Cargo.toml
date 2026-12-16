@@ -1,11 +1,11 @@
 [workspace]
 members = [
-    "crates/combob-agent",
-    "crates/combob-comm",
-    "crates/combob-utils",
-    "crates/combob-vision",
-    "crates/combob-workflow",
-    "apps/combob",
+    "crates/combosight-agent",
+    "crates/combosight-comm",
+    "crates/combosight-utils",
+    "crates/combosight-vision",
+    "crates/combosight-workflow",
+    "apps/combosight",
 ]
 resolver = "3"
 

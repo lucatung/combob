@@ -1,4 +1,0 @@
-[package]
-name = "combob-utils"
-version.workspace = true
-edition.workspace = true

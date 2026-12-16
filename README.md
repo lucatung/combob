@@ -1,8 +1,8 @@
-# Combo-B
+# ComboSight
 
 ## Introduction
 
-**Combo-B** is a computer vision platform written in Rust. It provides built-in vision operators and a desktop canvas for building image-processing workflows. You can also ask an optional AI agent to create and run workflows in natural language.
+**ComboSight** is a computer vision platform written in Rust. It provides built-in vision operators and a desktop canvas for building image-processing workflows. You can also ask an optional AI agent to create and run workflows in natural language.
 
 ## Features
 
@@ -19,7 +19,7 @@
 Build and run the application with:
 
 ```sh
-cargo run --release -p combob
+cargo run --release -p combosight
 ```
 
 ### Create Your First Workflow
@@ -38,7 +38,7 @@ With the agent:
 ### Open an Existing Workflow
 
 1. Click the **Open** button in the toolbar.
-2. Select a `.combob` file from the `examples` directory, such as `examples/2d-gaussian-blur.combob`.
+2. Select a `.combosight` file from the `examples` directory, such as `examples/2d-gaussian-blur.combosight`.
 3. Click **Run** to execute the workflow.
 
 ## Documentation

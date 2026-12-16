@@ -1,0 +1,4 @@
+[package]
+name = "combosight-utils"
+version.workspace = true
+edition.workspace = true
