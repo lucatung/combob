@@ -346,8 +346,7 @@ impl Settings {
                     let palette = theme::palette();
                     let save = ui.add(
                         egui::Button::new(
-                            RichText::new(localized!("Save settings", "保存设置"))
-                                .color(palette.on_accent),
+                            RichText::new(localized!("Save", "保存")).color(palette.on_accent),
                         )
                         .fill(palette.accent)
                         .stroke(egui::Stroke::NONE),
