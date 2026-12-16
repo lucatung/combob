@@ -4,27 +4,51 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-combosight-agent = { path = "../../crates/combosight-agent" }
-combosight-comm = { path = "../../crates/combosight-comm" }
 combosight-utils = { path = "../../crates/combosight-utils" }
 combosight-vision = { path = "../../crates/combosight-vision" }
 combosight-workflow = { path = "../../crates/combosight-workflow" }
 bytemuck = { version = "1", features = ["derive"] }
-clap = { version = "4", features = ["derive"] }
 egui = "0.38"
 egui_extras = { version = "0.38", default-features = false, features = ["svg"] }
 egui-wgpu = "0.38"
-egui-winit = { version = "0.38", default-features = false, features = ["clipboard", "wayland", "x11"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
 nucleo-matcher = "0.3.1"
 rfd = "0.18.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+web-time = "1"
+wgpu = "30"
+winit = "0.30.13"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+combosight-agent = { path = "../../crates/combosight-agent" }
+combosight-comm = { path = "../../crates/combosight-comm" }
+clap = { version = "4", features = ["derive"] }
+egui-winit = { version = "0.38", default-features = false, features = ["clipboard", "wayland", "x11"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 skrifa = "0.50"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 toml = "1"
-wgpu = "30"
-winit = "0.30.13"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+egui = { version = "0.38", features = ["default_fonts"] }
+egui-winit = { version = "0.38", default-features = false }
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "Blob",
+    "BlobPropertyBag",
+    "Document",
+    "Element",
+    "HtmlAnchorElement",
+    "HtmlCanvasElement",
+    "HtmlElement",
+    "Storage",
+    "Url",
+    "Window",
+    "console",
+] }
+wgpu = { version = "30", features = ["webgl"] }
 
 [build-dependencies]
 winresource = "0.1"

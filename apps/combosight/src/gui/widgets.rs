@@ -1,6 +1,7 @@
 //! Small widgets shared by the panels. Icons are painted rather than typeset, so they look the
 //! same on every platform and scale with the canvas zoom.
 
+#[cfg(not(target_arch = "wasm32"))]
 use combosight_comm::serial::available_ports;
 use combosight_utils::i18n::{LocalizedDynamicText, localized};
 use combosight_workflow::{ParamDef, ParamKind, ParamValue, PathKind};
@@ -455,10 +456,16 @@ fn param_control(
             }
         }
         (ParamKind::SerialPort, ParamValue::Text(current)) => {
+            #[cfg(not(target_arch = "wasm32"))]
             let (mut options, discovery_error) = match available_ports() {
                 Ok(options) => (options, None),
                 Err(error) => (Vec::new(), Some(error.to_string())),
             };
+            #[cfg(target_arch = "wasm32")]
+            let (mut options, discovery_error): (Vec<String>, Option<String>) = (
+                Vec::new(),
+                Some("Serial ports are not available in WebAssembly".into()),
+            );
             if !current.is_empty() && !options.iter().any(|option| option == current) {
                 options.insert(0, current.clone());
             }

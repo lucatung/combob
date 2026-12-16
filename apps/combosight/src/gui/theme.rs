@@ -137,6 +137,7 @@ pub struct Palette {
     /// Text and icons on a disabled control.
     pub on_control_disabled: Color32,
     /// Text color used where the result of an agent action is displayed.
+    #[allow(dead_code)]
     pub text_result: Color32,
     /// A color used only to calculate text width and never painted directly.
     pub measurement_text: Color32,
@@ -154,6 +155,7 @@ pub struct Palette {
     /// The fill behind selected text and menu items.
     pub accent_selection: Color32,
     /// Fill behind user chat messages and highlighted content.
+    #[allow(dead_code)]
     pub accent_tint: Color32,
     /// A faint wash over large preview areas such as marquee selection or file drop targets.
     pub accent_wash: Color32,

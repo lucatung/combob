@@ -26,3 +26,17 @@ jobs:
         run: cargo test --locked --workspace --all-targets
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+  wasm:
+    name: WebAssembly
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install stable Rust and wasm32 target
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy --target wasm32-unknown-unknown
+          rustup default stable
+      - name: Build
+        run: cargo build --locked --target wasm32-unknown-unknown -p combosight
+      - name: Clippy
+        run: cargo clippy --locked --target wasm32-unknown-unknown -p combosight -- -D warnings

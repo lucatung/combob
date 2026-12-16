@@ -6,5 +6,6 @@ edition.workspace = true
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["default-formats"] }
 kiddo = "6"
-rand = { version = "0.10.4", features = ["chacha"] }
+rand = { version = "0.10.4", default-features = false, features = ["chacha", "std"] }
 rand_distr = "0.6.0"
+web-time = "1"

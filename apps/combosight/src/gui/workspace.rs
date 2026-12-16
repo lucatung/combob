@@ -5,17 +5,20 @@
 //! status bar, collects the engine's newest report and the agent's pending requests first, so every
 //! panel draws the same state, and then lays the panels out around the canvas.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use combosight_agent::queue::WakeCallback;
-use combosight_utils::i18n::{Language, localized};
-use combosight_workflow::{EngineState, ParamValue, Workbench, Workflow};
+use combosight_utils::i18n::localized;
+use combosight_workflow::{EngineState, ParamValue, Wake, Workbench, Workflow};
 use egui::{
     Align, CentralPanel, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers, Panel, Rect,
     RichText, Sense, Ui, Vec2, vec2,
 };
+use web_time::Instant;
+#[cfg(not(target_arch = "wasm32"))]
 use winit::window::Window;
 
 use super::canvas::Canvas;
@@ -25,6 +28,8 @@ use super::files::{Effect, Files};
 use super::inspector::Inspector;
 use super::palette::Palette;
 use super::settings::Settings;
+#[cfg(target_arch = "wasm32")]
+use super::settings::WebSettings;
 use super::theme;
 use super::widgets::{self, ButtonKind, Icon, ToolButton};
 
@@ -52,7 +57,7 @@ pub struct Workspace {
     bench: Workbench,
     /// Handed to every workbench, so a workbench made for a new or opened workflow wakes the
     /// window like the first one.
-    wake: WakeCallback,
+    wake: Wake,
     files: Files,
     dialogs: Dialogs,
     /// Set when the window may close: it was clean, or the user dealt with the unsaved changes.
@@ -77,24 +82,53 @@ pub struct Workspace {
 
 impl Workspace {
     /// Creates the workspace around a new, empty workflow. File dialogs run on `runtime`.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new(
         chat: Chat,
-        wake: WakeCallback,
+        wake: Wake,
         runtime: tokio::runtime::Handle,
         settings_path: Option<PathBuf>,
+    ) -> Self {
+        Self::with_parts(
+            chat,
+            wake.clone(),
+            Files::new(runtime.clone(), wake.clone()),
+            Dialogs::new(runtime, wake),
+            Settings::new(settings_path),
+        )
+    }
+
+    /// Creates the workspace around a new, empty workflow for WebAssembly.
+    #[cfg(target_arch = "wasm32")]
+    pub fn new(wake: Wake, web_settings: WebSettings) -> Self {
+        Self::with_parts(
+            Chat::new(web_settings),
+            wake.clone(),
+            Files::new(wake),
+            Dialogs::new(),
+            Settings::new(),
+        )
+    }
+
+    fn with_parts(
+        chat: Chat,
+        wake: Wake,
+        files: Files,
+        dialogs: Dialogs,
+        settings: Settings,
     ) -> Self {
         let bench = Workbench::new(Workflow::new(), wake.clone());
         Self {
             bench,
-            files: Files::new(runtime.clone(), wake.clone()),
-            dialogs: Dialogs::new(runtime, wake.clone()),
+            files,
+            dialogs,
             wake,
             close_allowed: false,
             chat,
             canvas: Canvas::new(),
             palette: Palette::new(),
             inspector: Inspector::new(),
-            settings: Settings::new(settings_path),
+            settings,
             left_panel_open: true,
             right_panel_open: true,
             bottom_panel_open: false,
@@ -105,11 +139,13 @@ impl Workspace {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn chat(&self) -> &Chat {
         &self.chat
     }
 
     /// Makes `window` the owner of the file dialogs.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn attach_window(&mut self, window: Arc<Window>) {
         self.files.attach_window(window.clone());
         self.dialogs.attach_window(window);
@@ -122,6 +158,7 @@ impl Workspace {
 
     /// Asks to close the window. Unsaved changes are asked about first, so the window stays open
     /// until [`close_allowed`](Self::close_allowed) turns true.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn request_close(&mut self) {
         let effect = self.files.close(self.bench.workflow(), &mut self.dialogs);
         self.apply(effect);
@@ -134,10 +171,11 @@ impl Workspace {
 
     /// Whether anything is still changing without user input, so the window must keep drawing.
     pub fn animating(&self) -> bool {
-        self.chat.host.busy() || self.bench.state() != EngineState::Idle
+        self.chat.busy() || self.bench.state() != EngineState::Idle
     }
 
     /// Stops background work before the window closes.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn shutdown(&mut self) {
         self.bench.stop_live();
     }
@@ -172,6 +210,8 @@ impl Workspace {
         }
         let effect = self.files.poll(self.bench.workflow(), &mut self.dialogs);
         self.apply(effect);
+        let notice = self.files.take_notice();
+        self.set_notice(notice);
         self.poll_path_dialog();
         self.file_shortcuts(&ctx);
         self.panel_shortcuts(&ctx);
@@ -232,7 +272,7 @@ impl Workspace {
                 .resizable(true)
                 .show(ui, |ui| self.inspector_panel(ui));
         }
-        if self.bottom_panel_open {
+        if Chat::AVAILABLE && self.bottom_panel_open {
             let max_height = (ui.available_height() * 0.7).max(200.0);
             Panel::bottom("agent")
                 .frame(panel_frame(Margin::symmetric(12, 8)))
@@ -248,18 +288,13 @@ impl Workspace {
                 let notice = self.canvas.show(ui, &mut self.bench, &mut self.dialogs);
                 self.set_notice(notice);
             });
-        if let Some(config) = self.settings.show(&ctx) {
-            if let Some(language) = config.app.language.as_deref() {
-                match language {
-                    "zh" => Language::Chinese.set(),
-                    _ => Language::English.set(),
-                }
-            }
-            theme::set_mode(
-                &ctx,
-                theme::ThemeMode::from_config(config.app.theme.as_deref()),
-            );
-            self.chat.update_config(config);
+        let notice = self.dialogs.take_notice();
+        self.set_notice(notice);
+        let effect = self.files.show_modals(&ctx, self.bench.workflow());
+        self.apply(effect);
+        let notice = self.files.take_notice();
+        self.set_notice(notice);
+        if self.settings.show(&ctx, &mut self.chat) {
             self.set_notice(Some(localized!("Settings saved.", "设置已保存。").into()));
         }
     }
@@ -347,7 +382,7 @@ impl Workspace {
         if toggle_right {
             self.right_panel_open = !self.right_panel_open;
         }
-        if toggle_bottom {
+        if Chat::AVAILABLE && toggle_bottom {
             self.toggle_bottom_panel();
         }
     }
@@ -530,7 +565,7 @@ impl Workspace {
                     .on_hover_text(localized!("Configure application settings", "配置应用设置"))
                     .clicked()
                 {
-                    self.settings.open(self.chat.host.config());
+                    self.settings.open(&self.chat);
                 }
                 ui.add_space(TOOLBAR_GROUP_GAP);
                 if panel_toggle_button(
@@ -545,13 +580,15 @@ impl Workspace {
                 ) {
                     self.right_panel_open = !self.right_panel_open;
                 }
-                if panel_toggle_button(
-                    ui,
-                    self.bottom_panel_open,
-                    Icon::PanelBottom,
-                    Icon::PanelBottomOff,
-                    localized!("Toggle bottom panel (Ctrl+J)", "切换底部面板 (Ctrl+J)"),
-                ) {
+                if Chat::AVAILABLE
+                    && panel_toggle_button(
+                        ui,
+                        self.bottom_panel_open,
+                        Icon::PanelBottom,
+                        Icon::PanelBottomOff,
+                        localized!("Toggle bottom panel (Ctrl+J)", "切换底部面板 (Ctrl+J)"),
+                    )
+                {
                     self.toggle_bottom_panel();
                 }
                 if panel_toggle_button(
@@ -578,7 +615,7 @@ impl Workspace {
 
     fn status_bar(&mut self, ui: &mut Ui, adapter: &str) {
         let palette = theme::palette();
-        let show_fps = self.settings.show_fps(self.chat.host.config().show_fps());
+        let show_fps = self.settings.show_fps(self.chat.show_fps());
         row(ui, 22.0, |ui| {
             let small = |text: String| RichText::new(text).small().color(palette.text_dim);
             ui.label(small(adapter.to_owned()));
@@ -593,7 +630,7 @@ impl Workspace {
                         .truncate(),
                 );
             }
-            if let Some(status) = &self.chat.status {
+            if let Some(status) = self.chat.status() {
                 ui.label(small("·".into()));
                 ui.add(
                     egui::Label::new(
@@ -669,7 +706,7 @@ fn panel_frame(margin: Margin) -> Frame {
         .inner_margin(margin)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use combosight::agent::host::AgentHost;
 
@@ -680,7 +717,7 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let wake: WakeCallback = Arc::new(|| {});
+        let wake: Wake = Arc::new(|| {});
         let host = AgentHost::with_model_loader(
             executor.handle().clone(),
             wake.clone(),

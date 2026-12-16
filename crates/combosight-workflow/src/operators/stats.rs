@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use combosight_utils::i18n::LocalizedText;
-use std::time::{SystemTime, UNIX_EPOCH};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 use combosight_vision::preview;
 use serde_json::json;

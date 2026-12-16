@@ -6,6 +6,7 @@
 mod analysis;
 mod cloud;
 mod color;
+#[cfg(not(target_arch = "wasm32"))]
 mod comm;
 mod control;
 mod filters;
@@ -70,6 +71,7 @@ pub(crate) fn all_operators() -> Vec<Operator> {
     all.extend_from_slice(cloud::OPERATORS);
     all.extend_from_slice(stats::OPERATORS);
     all.extend_from_slice(control::OPERATORS);
+    #[cfg(not(target_arch = "wasm32"))]
     all.extend_from_slice(comm::OPERATORS);
     all
 }

@@ -6,10 +6,11 @@
 //! [`crate::io::open`] describes.
 
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+
+use image::ImageFormat;
+use web_time::SystemTime;
 
 use super::{Frame, ImageSource, SourceError};
-use image::ImageFormat;
 
 /// A source that reads one image file, or every image file in a folder, in name order.
 #[derive(Clone, Debug)]

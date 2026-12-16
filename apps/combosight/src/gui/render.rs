@@ -45,25 +45,42 @@ impl Renderer {
             })
             .await?;
         let info = adapter.get_info();
-        let adapter_name = format!("{} ({:?})", info.name, info.backend);
+        let adapter_name = if info.name.is_empty() {
+            format!("{:?}", info.backend)
+        } else {
+            format!("{} ({:?})", info.name, info.backend)
+        };
+        let required_limits = if cfg!(target_arch = "wasm32") && info.backend == wgpu::Backend::Gl {
+            wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits())
+        } else {
+            wgpu::Limits::default()
+        };
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("ComboSight"),
+                required_limits,
                 memory_hints: wgpu::MemoryHints::MemoryUsage,
                 ..Default::default()
             })
             .await?;
+        let max_dim = device.limits().max_texture_dimension_2d.max(1);
         let size = window.inner_size();
         let mut config = surface
-            .get_default_config(&adapter, size.width.max(1), size.height.max(1))
+            .get_default_config(
+                &adapter,
+                size.width.clamp(1, max_dim),
+                size.height.clamp(1, max_dim),
+            )
             .ok_or("adapter has no compatible surface configuration")?;
         // egui's shader expects a gamma-space output target.
-        config.format = surface
-            .get_capabilities(&adapter)
+        let capabilities = surface.get_capabilities(&adapter);
+        config.format = capabilities
             .formats
-            .into_iter()
+            .iter()
+            .copied()
             .find(|format| !format.is_srgb())
-            .ok_or("surface has no gamma-space format")?;
+            .or_else(|| capabilities.formats.first().copied())
+            .ok_or("surface has no compatible format")?;
         config.present_mode = wgpu::PresentMode::AutoVsync;
         surface.configure(&device, &config);
         let mut egui = egui_wgpu::Renderer::new(
@@ -92,8 +109,9 @@ impl Renderer {
         if width == 0 || height == 0 {
             return;
         }
-        self.config.width = width;
-        self.config.height = height;
+        let max_dim = self.device.limits().max_texture_dimension_2d.max(1);
+        self.config.width = width.min(max_dim);
+        self.config.height = height.min(max_dim);
         self.surface.configure(&self.device, &self.config);
     }
 

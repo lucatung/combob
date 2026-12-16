@@ -16,11 +16,35 @@
 
 ### Build and Run
 
-Build and run the application with:
+Build and run the desktop application with:
 
 ```sh
 cargo run --release -p combosight
 ```
+
+### Build and Run (WebAssembly)
+
+ComboSight also compiles to `wasm32-unknown-unknown` so it can run directly in a browser.
+
+Install the WebAssembly target and `wasm-bindgen-cli`:
+
+```sh
+rustup target add wasm32-unknown-unknown
+
+cargo install wasm-bindgen-cli
+```
+
+Build the WebAssembly bundle and serve `apps/combosight/web`:
+
+```sh
+cargo build --release --target wasm32-unknown-unknown -p combosight
+
+wasm-bindgen --target web --no-typescript --out-dir apps/combosight/web/pkg target/wasm32-unknown-unknown/release/combosight.wasm
+
+python3 -m http.server -d apps/combosight/web 8080
+```
+
+Then open <http://localhost:8080> in your browser.
 
 ### Create Your First Workflow
 

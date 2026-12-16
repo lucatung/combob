@@ -11,7 +11,8 @@
 
 use std::error::Error;
 use std::fmt;
-use std::time::SystemTime;
+
+use web_time::SystemTime;
 
 use crate::mat::{Mat, MatError, Sample, SampleType};
 
