@@ -13,8 +13,8 @@ use combosight_agent::queue::WakeCallback;
 use combosight_utils::i18n::{Language, localized};
 use combosight_workflow::{EngineState, ParamValue, Workbench, Workflow};
 use egui::{
-    Align, CentralPanel, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers, Panel, RichText,
-    Ui, vec2,
+    Align, CentralPanel, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers, Panel, Rect,
+    RichText, Sense, Ui, Vec2, vec2,
 };
 use winit::window::Window;
 
@@ -29,6 +29,7 @@ use super::theme;
 use super::widgets::{self, ButtonKind, Icon, ToolButton};
 
 const NOTICE_LIFETIME: Duration = Duration::from_secs(6);
+const TOOLBAR_GROUP_GAP: f32 = 16.0;
 
 const NEW_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::N);
 const OPEN_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
@@ -39,12 +40,12 @@ const UNDO_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND
 const REDO_SHORTCUT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
 const REDO_Y_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Tab {
-    Inspector,
-    Agent,
-}
+const TOGGLE_LEFT_PANEL_SHORTCUT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND, Key::B);
+const TOGGLE_RIGHT_PANEL_SHORTCUT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::B);
+const TOGGLE_BOTTOM_PANEL_SHORTCUT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND, Key::J);
 
 /// The main window's content and state.
 pub struct Workspace {
@@ -61,7 +62,9 @@ pub struct Workspace {
     palette: Palette,
     inspector: Inspector,
     settings: Settings,
-    tab: Tab,
+    left_panel_open: bool,
+    right_panel_open: bool,
+    bottom_panel_open: bool,
     /// A message from a refused action, shown in the status bar for a few seconds.
     notice: Option<(String, Instant)>,
     /// Frames per second of the frame being drawn, smoothed across recent frames.
@@ -92,7 +95,9 @@ impl Workspace {
             palette: Palette::new(),
             inspector: Inspector::new(),
             settings: Settings::new(settings_path),
-            tab: Tab::Inspector,
+            left_panel_open: true,
+            right_panel_open: true,
+            bottom_panel_open: false,
             notice: None,
             fps: 0,
             frame_time: None,
@@ -169,6 +174,7 @@ impl Workspace {
         self.apply(effect);
         self.poll_path_dialog();
         self.file_shortcuts(&ctx);
+        self.panel_shortcuts(&ctx);
         self.history_shortcuts(&ctx);
         if ctx.input(|input| {
             input.key_pressed(Key::F5) || (input.modifiers.command && input.key_pressed(Key::Enter))
@@ -202,24 +208,40 @@ impl Workspace {
             .frame(panel_frame(Margin::symmetric(12, 4)))
             .show_separator_line(true)
             .show(ui, |ui| self.status_bar(ui, adapter));
-        Panel::left("palette")
-            .frame(panel_frame(Margin::symmetric(10, 8)))
-            .show_separator_line(true)
-            .exact_size(240.0)
-            .resizable(false)
-            .show(ui, |ui| {
-                if let Some(operator) = self.palette.show(ui) {
-                    let notice = self.canvas.add_at_center(&mut self.bench, operator);
-                    self.set_notice(notice);
-                }
-            });
-        Panel::right("side")
-            .frame(panel_frame(Margin::symmetric(12, 8)))
-            .show_separator_line(true)
-            .default_size(360.0)
-            .size_range(300.0..=620.0)
-            .resizable(true)
-            .show(ui, |ui| self.side_panel(ui));
+        if self.left_panel_open {
+            Panel::left("palette")
+                .frame(panel_frame(Margin::symmetric(10, 8)))
+                .show_separator_line(true)
+                .exact_size(240.0)
+                .resizable(false)
+                .show(ui, |ui| {
+                    if let Some(operator) = self.palette.show(ui) {
+                        let notice = self.canvas.add_at_center(&mut self.bench, operator);
+                        self.set_notice(notice);
+                    }
+                });
+        }
+        if self.right_panel_open {
+            // At max width, the inspector is twice as wide as the remaining center canvas.
+            let max_width = (ui.available_width() * (2.0 / 3.0)).max(300.0);
+            Panel::right("inspector")
+                .frame(panel_frame(Margin::symmetric(12, 8)))
+                .show_separator_line(true)
+                .default_size(360.0)
+                .size_range(300.0..=max_width)
+                .resizable(true)
+                .show(ui, |ui| self.inspector_panel(ui));
+        }
+        if self.bottom_panel_open {
+            let max_height = (ui.available_height() * 0.7).max(200.0);
+            Panel::bottom("agent")
+                .frame(panel_frame(Margin::symmetric(12, 8)))
+                .show_separator_line(true)
+                .default_size(260.0)
+                .size_range(160.0..=max_height)
+                .resizable(true)
+                .show(ui, |ui| self.chat.show(ui));
+        }
         CentralPanel::default()
             .frame(Frame::NONE.fill(theme::palette().canvas))
             .show(ui, |ui| {
@@ -237,7 +259,7 @@ impl Workspace {
                 &ctx,
                 theme::ThemeMode::from_config(config.app.theme.as_deref()),
             );
-            self.chat.host.update_config(config);
+            self.chat.update_config(config);
             self.set_notice(Some(localized!("Settings saved.", "设置已保存。").into()));
         }
     }
@@ -309,6 +331,32 @@ impl Workspace {
             None
         };
         self.apply(effect);
+    }
+
+    fn panel_shortcuts(&mut self, ctx: &egui::Context) {
+        let (toggle_right, toggle_left, toggle_bottom) = ctx.input_mut(|input| {
+            (
+                input.consume_shortcut(&TOGGLE_RIGHT_PANEL_SHORTCUT),
+                input.consume_shortcut(&TOGGLE_LEFT_PANEL_SHORTCUT),
+                input.consume_shortcut(&TOGGLE_BOTTOM_PANEL_SHORTCUT),
+            )
+        });
+        if toggle_left {
+            self.left_panel_open = !self.left_panel_open;
+        }
+        if toggle_right {
+            self.right_panel_open = !self.right_panel_open;
+        }
+        if toggle_bottom {
+            self.toggle_bottom_panel();
+        }
+    }
+
+    fn toggle_bottom_panel(&mut self) {
+        self.bottom_panel_open = !self.bottom_panel_open;
+        if self.bottom_panel_open {
+            self.chat.ensure_models_loaded();
+        }
     }
 
     fn history_shortcuts(&mut self, ctx: &egui::Context) {
@@ -393,7 +441,7 @@ impl Workspace {
                 self.files.save_as(&mut self.dialogs);
             }
             self.apply(effect);
-            ui.add_space(16.0);
+            ui.add_space(TOOLBAR_GROUP_GAP);
             if ToolButton::new(Icon::Undo, localized!("Undo", "撤销"))
                 .enabled(self.bench.workflow().can_undo())
                 .show(ui)
@@ -418,7 +466,7 @@ impl Workspace {
             {
                 self.canvas.request_fit();
             }
-            ui.add_space(16.0);
+            ui.add_space(TOOLBAR_GROUP_GAP);
             let live = state == EngineState::Live;
             // An empty workflow has nothing to run, and running it live would spin the worker
             // evaluating nothing. Live stays clickable as Stop while it runs, even when the
@@ -465,7 +513,7 @@ impl Workspace {
                     self.bench.start_live();
                 }
             }
-            ui.add_space(8.0);
+            ui.add_space(TOOLBAR_GROUP_GAP);
             if ToolButton::new(Icon::Fit, localized!("Fit", "适应视图"))
                 .show(ui)
                 .on_hover_text(localized!(
@@ -484,31 +532,48 @@ impl Workspace {
                 {
                     self.settings.open(self.chat.host.config());
                 }
+                ui.add_space(TOOLBAR_GROUP_GAP);
+                if panel_toggle_button(
+                    ui,
+                    self.right_panel_open,
+                    Icon::PanelRight,
+                    Icon::PanelRightOff,
+                    localized!(
+                        "Toggle right panel (Ctrl+Shift+B)",
+                        "切换右侧面板 (Ctrl+Shift+B)"
+                    ),
+                ) {
+                    self.right_panel_open = !self.right_panel_open;
+                }
+                if panel_toggle_button(
+                    ui,
+                    self.bottom_panel_open,
+                    Icon::PanelBottom,
+                    Icon::PanelBottomOff,
+                    localized!("Toggle bottom panel (Ctrl+J)", "切换底部面板 (Ctrl+J)"),
+                ) {
+                    self.toggle_bottom_panel();
+                }
+                if panel_toggle_button(
+                    ui,
+                    self.left_panel_open,
+                    Icon::PanelLeft,
+                    Icon::PanelLeftOff,
+                    localized!("Toggle left panel (Ctrl+B)", "切换左侧面板 (Ctrl+B)"),
+                ) {
+                    self.left_panel_open = !self.left_panel_open;
+                }
             });
         });
     }
 
-    fn side_panel(&mut self, ui: &mut Ui) {
-        widgets::segmented(
-            ui,
-            ui.available_width(),
-            &mut self.tab,
-            &[
-                (Tab::Inspector, localized!("Inspector", "检查器")),
-                (Tab::Agent, localized!("Agent", "智能体")),
-            ],
-        );
-        ui.add_space(10.0);
-        match self.tab {
-            Tab::Inspector => {
-                let selected = self.canvas.primary();
-                let notice = self
-                    .inspector
-                    .show(ui, &mut self.bench, selected, &mut self.dialogs);
-                self.set_notice(notice);
-            }
-            Tab::Agent => self.chat.show(ui),
-        }
+    fn inspector_panel(&mut self, ui: &mut Ui) {
+        ui.add_space(2.0);
+        ui.label(RichText::new(localized!("Inspector", "检查器")).heading());
+        ui.add_space(6.0);
+        let selected = self.canvas.primary();
+        let notice = self.inspector.show(ui, &mut self.bench, selected);
+        self.set_notice(notice);
     }
 
     fn status_bar(&mut self, ui: &mut Ui, adapter: &str) {
@@ -523,18 +588,69 @@ impl Workspace {
             }
             if let Some((message, _)) = &self.notice {
                 ui.label(small("·".into()));
-                ui.label(RichText::new(message).small().color(palette.warning));
+                ui.add(
+                    egui::Label::new(RichText::new(message).small().color(palette.warning))
+                        .truncate(),
+                );
             }
             if let Some(status) = &self.chat.status {
                 ui.label(small("·".into()));
-                ui.label(
-                    RichText::new(status.render())
-                        .small()
-                        .color(palette.text_dim),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(status.render())
+                            .small()
+                            .color(palette.text_dim),
+                    )
+                    .truncate(),
                 );
             }
         });
     }
+}
+
+/// An icon-only toggle button in the toolbar for panel visibility controls.
+fn panel_toggle_button(
+    ui: &mut Ui,
+    open: bool,
+    open_icon: Icon,
+    closed_icon: Icon,
+    tooltip: &str,
+) -> bool {
+    let palette = theme::palette();
+    let (rect, response) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hovered = response.hovered();
+        let pressed = response.is_pointer_button_down_on();
+        let fill = if pressed || hovered {
+            palette.surface_hover
+        } else {
+            palette.surface
+        };
+        let border_color = if response.has_focus() {
+            palette.ring
+        } else if hovered {
+            palette.control_border_hover
+        } else {
+            palette.control_border
+        };
+        let painter = ui.painter();
+        painter.rect_filled(rect, theme::RADIUS_MD, fill);
+        painter.rect_stroke(
+            rect,
+            theme::RADIUS_MD,
+            theme::stroke(1.0, border_color),
+            egui::StrokeKind::Inside,
+        );
+        let icon = if open { open_icon } else { closed_icon };
+        let tint = if open || hovered {
+            palette.text
+        } else {
+            palette.text_dim
+        };
+        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(15.0));
+        widgets::paint_icon(ui, icon_rect, icon, tint);
+    }
+    response.on_hover_text(tooltip).clicked()
 }
 
 /// Lays out `add_contents` left to right in a row `height` points tall, with every item centered
@@ -551,4 +667,85 @@ fn panel_frame(margin: Margin) -> Frame {
     Frame::NONE
         .fill(theme::palette().panel)
         .inner_margin(margin)
+}
+
+#[cfg(test)]
+mod tests {
+    use combosight::agent::host::AgentHost;
+
+    use super::*;
+
+    fn workspace_fixture() -> (Workspace, tokio::runtime::Runtime) {
+        let executor = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let wake: WakeCallback = Arc::new(|| {});
+        let host = AgentHost::with_model_loader(
+            executor.handle().clone(),
+            wake.clone(),
+            Arc::new(|_| Err("offline".into())),
+        )
+        .unwrap();
+        let workspace = Workspace::new(Chat::new(host), wake, executor.handle().clone(), None);
+        (workspace, executor)
+    }
+
+    fn key_event(key: Key, modifiers: Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn run_frame_with_key(workspace: &mut Workspace, ctx: &egui::Context, event: egui::Event) {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))),
+                events: vec![event],
+                ..Default::default()
+            },
+            |ui| workspace.update(ui, "Test GPU"),
+        );
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn panel_shortcuts_toggle_left_right_and_bottom_panels() {
+        let (mut workspace, _executor) = workspace_fixture();
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+
+        assert!(workspace.left_panel_open);
+        assert!(workspace.right_panel_open);
+        assert!(!workspace.bottom_panel_open);
+
+        // Ctrl+B toggles the left panel only.
+        run_frame_with_key(&mut workspace, &ctx, key_event(Key::B, Modifiers::COMMAND));
+        assert!(!workspace.left_panel_open);
+        assert!(workspace.right_panel_open);
+        assert!(!workspace.bottom_panel_open);
+
+        // Ctrl+Shift+B toggles the right panel without affecting the left panel.
+        run_frame_with_key(
+            &mut workspace,
+            &ctx,
+            key_event(Key::B, Modifiers::COMMAND.plus(Modifiers::SHIFT)),
+        );
+        assert!(!workspace.left_panel_open);
+        assert!(!workspace.right_panel_open);
+        assert!(!workspace.bottom_panel_open);
+
+        // Ctrl+J expands the bottom panel and kicks off the initial model refresh.
+        run_frame_with_key(&mut workspace, &ctx, key_event(Key::J, Modifiers::COMMAND));
+        assert!(workspace.bottom_panel_open);
+        assert!(workspace.chat.host.loading_models || workspace.chat.host.models_status.is_some());
+
+        // Ctrl+J again collapses the bottom panel.
+        run_frame_with_key(&mut workspace, &ctx, key_event(Key::J, Modifiers::COMMAND));
+        assert!(!workspace.bottom_panel_open);
+    }
 }

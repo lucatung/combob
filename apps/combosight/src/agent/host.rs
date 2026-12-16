@@ -78,7 +78,7 @@ pub struct Options {
     name = "combosight",
     version,
     about = "ComboSight vision platform application",
-    after_help = "Starts offline. Connect and Send/check explicitly in the chat panel."
+    after_help = "Starts offline. Open the Agent panel to load models and send messages."
 )]
 struct Arguments {
     /// Render 120 frames, report the frame rate and the GPU, then exit.

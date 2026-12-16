@@ -13,7 +13,7 @@ use egui::{Color32, Grid, PointerButton, Pos2, Rect, RichText, Sense, Stroke, Ui
 use super::theme;
 use super::widgets;
 
-const VIEWPORT_HEIGHT: f32 = 320.0;
+const VIEWPORT_ASPECT: f32 = 4.0 / 3.0;
 const MAX_DISPLAY_POINTS: usize = 200_000;
 const MAX_NORMAL_VECTORS: usize = 2_000;
 
@@ -316,58 +316,58 @@ impl CloudViewer {
             }
         }
 
-        ui.horizontal(|ui| {
-            let mut summary = LocalizedDynamicText::new(
-                format!("{} points", cloud.len()),
-                format!("{} 个点", cloud.len()),
-            )
-            .render()
-            .to_owned();
-            if cloud.normals.is_some() {
-                summary.push_str(localized!(" · normals", " · 法线"));
-            }
-            let palette = theme::palette();
-            ui.label(RichText::new(summary).color(palette.text_dim));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(localized!("Fit", "适应视图")).clicked() {
-                    self.fit(cloud);
-                }
-            });
-        });
-
         let palette = theme::palette();
-        ui.horizontal(|ui| {
+        let mut summary = LocalizedDynamicText::new(
+            format!("{} points", cloud.len()),
+            format!("{} 个点", cloud.len()),
+        )
+        .render()
+        .to_owned();
+        if cloud.normals.is_some() {
+            summary.push_str(localized!(" · normals", " · 法线"));
+        }
+        ui.label(RichText::new(summary).color(palette.text_dim));
+        ui.add_space(4.0);
+
+        let mut color_modes = vec![(CloudColorMode::HeightZ, "Z")];
+        if cloud.colors.is_some() {
+            color_modes.push((CloudColorMode::Rgb, "RGB"));
+        }
+        if cloud.normals.is_some() {
+            color_modes.push((CloudColorMode::Normals, localized!("Norm", "法线")));
+        }
+        if cloud.intensities.is_some() {
+            color_modes.push((CloudColorMode::Intensity, localized!("Int", "强度")));
+        }
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(localized!("Color", "颜色")).color(palette.text_dim));
-            let mut color_modes = vec![(CloudColorMode::HeightZ, "Z")];
-            if cloud.colors.is_some() {
-                color_modes.push((CloudColorMode::Rgb, "RGB"));
-            }
-            if cloud.normals.is_some() {
-                color_modes.push((CloudColorMode::Normals, localized!("Norm", "法线")));
-            }
-            if cloud.intensities.is_some() {
-                color_modes.push((CloudColorMode::Intensity, localized!("Int", "强度")));
-            }
             widgets::segmented(
                 ui,
                 55.0 * color_modes.len() as f32,
                 &mut self.color_mode,
                 &color_modes,
             );
-        });
-        if cloud.normals.is_some() {
-            ui.checkbox(
-                &mut self.show_normal_vectors,
-                localized!("Show normal vectors", "显示法线"),
-            );
-        }
-        ui.horizontal(|ui| {
+            ui.add_space(4.0);
+            if ui.button(localized!("Fit", "适应视图")).clicked() {
+                self.fit(cloud);
+            }
+            ui.add_space(4.0);
             ui.label(RichText::new(localized!("Point size", "点大小")).color(palette.text_dim));
+            ui.spacing_mut().slider_width = 96.0;
             ui.add(egui::Slider::new(&mut self.point_size, 1.5..=8.0).suffix(" px"));
+            if cloud.normals.is_some() {
+                ui.add_space(4.0);
+                ui.checkbox(
+                    &mut self.show_normal_vectors,
+                    localized!("Show normal vectors", "显示法线"),
+                );
+            }
         });
+        ui.add_space(4.0);
 
+        let width = ui.available_width();
         let (rect, response) = ui.allocate_exact_size(
-            vec2(ui.available_width(), VIEWPORT_HEIGHT),
+            vec2(width, width / VIEWPORT_ASPECT),
             Sense::click_and_drag(),
         );
         ui.painter()

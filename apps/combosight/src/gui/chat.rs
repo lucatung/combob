@@ -1,18 +1,19 @@
-//! The Agent panel: the provider connection, the conversation, and the composer.
+//! The Agent panel: provider and model selectors, the conversation, and the composer.
 //!
 //! [`Chat`] owns the chat state and the agent host, and it is the only place that drains the host
 //! event queue: [`Chat::poll`] applies finished host operations and dispatches pending requests
-//! once per frame.
+//! once per frame. Model lists load automatically on first panel expand and on provider switches;
+//! sessions connect lazily on the first prompt and reconnect on the first prompt sent after a
+//! provider or model change.
 
 use combosight_agent::agent::{
     ActionCard, Conversation, TranscriptMessage, TurnRecord, TurnStatus,
 };
-use egui::{
-    Align, CentralPanel, Frame, Layout, Margin, Panel, RichText, ScrollArea, Sense, Ui, vec2,
-};
+use egui::{Align, CentralPanel, Frame, Layout, Margin, Panel, RichText, ScrollArea, Ui};
 
 use combosight::agent::dispatch::Dispatcher;
 use combosight::agent::host::{AgentHost, ProviderChoice};
+use combosight::config::AppConfig;
 use combosight_utils::i18n::{LocalizedDynamicText, localized};
 use combosight_workflow::Workbench;
 
@@ -22,55 +23,73 @@ use super::theme;
 pub struct Chat {
     pub host: AgentHost,
     dispatcher: Dispatcher,
-    /// The provider and model the next connection uses; the panel edits them. The model starts
-    /// empty, so the panel asks for one from the provider's list.
+    /// The provider and model the next connection uses; the panel edits them.
     provider: ProviderChoice,
     model: String,
-    manual_model_entry: bool,
-    /// The provider and model of the open session, if any, so the panel can tell when edits wait
-    /// for the next Connect.
+    /// Whether the initial model list has already been requested when the panel was first expanded.
+    models_loaded: bool,
+    /// The provider and model of the open session, if any, so sending after a switch disconnects
+    /// the old session and connects the new one.
     connected: Option<(ProviderChoice, String)>,
-    /// Whether the connection card shows the provider and model pickers.
-    settings_open: bool,
     /// The chat composer's text.
     input: String,
-    /// A transient status message, such as the outcome of a connect.
+    /// A transient status message, such as a connection error.
     pub status: Option<LocalizedDynamicText>,
 }
 
 impl Chat {
-    /// Creates the panel with the configured default provider and model, and no session.
+    /// Creates the panel with the configured default provider and no open session.
     pub fn new(host: AgentHost) -> Self {
         let provider = host.config().default_provider();
-        let model = host
-            .config()
-            .default_model(provider)
-            .unwrap_or_default()
-            .to_owned();
         Self {
             host,
             dispatcher: Dispatcher::new(),
             provider,
-            model,
-            manual_model_entry: false,
+            model: String::new(),
+            models_loaded: false,
             connected: None,
-            settings_open: true,
             input: String::new(),
             status: None,
         }
     }
 
-    /// Asks the selected provider for its model list. The window calls this at startup; a provider
-    /// change starts its own request.
-    pub fn load_models(&mut self) {
-        self.host.load_models(self.provider);
+    /// Refreshes the model list the first time the agent panel is expanded.
+    pub fn ensure_models_loaded(&mut self) {
+        if !self.models_loaded {
+            self.models_loaded = true;
+            self.host.load_models(self.provider);
+        }
+    }
+
+    /// Applies updated configuration and refreshes the active provider's models if its connection
+    /// settings changed after the panel was opened.
+    pub fn update_config(&mut self, config: AppConfig) {
+        let current_provider_changed = {
+            let old = self.host.config().provider_section(self.provider);
+            let new = config.provider_section(self.provider);
+            old.base_url != new.base_url
+                || old.api_key_env != new.api_key_env
+                || old.timeout_secs != new.timeout_secs
+                || old.max_response_bytes != new.max_response_bytes
+        };
+        self.host.update_config(config);
+        if !self.models_loaded && self.connected.is_none() {
+            self.provider = self.host.config().default_provider();
+        } else if self.models_loaded && current_provider_changed {
+            self.model.clear();
+            self.host.load_models(self.provider);
+        }
     }
 
     /// Applies everything that happened since the last frame: finished turns and checks, then
     /// every pending host request, which edits `bench`. Poll the workbench first, so a finished
     /// run is visible to the request waiting for it.
     pub fn poll(&mut self, bench: &mut Workbench) {
+        let was_loading = self.host.loading_models;
         self.host.poll();
+        if was_loading && !self.host.loading_models {
+            self.sync_selected_model();
+        }
         if let Some(runtime) = self.host.runtime() {
             let queue = runtime.host_event_queue();
             while let Some(event) = queue.try_recv() {
@@ -91,13 +110,11 @@ impl Chat {
         self.dispatcher.abandon_run();
     }
 
-    /// Draws the panel into `ui`: the connection card, the transcript, and the composer.
+    /// Draws the panel into `ui`: the transcript and the composer.
     pub fn show(&mut self, ui: &mut Ui) {
-        self.connection_card(ui);
-        ui.add_space(8.0);
         Panel::bottom("agent-composer")
             .frame(Frame::NONE.inner_margin(Margin {
-                top: 8,
+                top: 6,
                 ..Margin::ZERO
             }))
             .show_separator_line(false)
@@ -123,8 +140,80 @@ impl Chat {
         runtime.conversation(session)
     }
 
-    /// What the transcript shows before the first message. With a session open it offers example
-    /// prompts, which fill the composer when clicked.
+    fn has_ready_model(&self) -> bool {
+        !self.host.busy()
+            && !self.host.loading_models
+            && !self.model.is_empty()
+            && self.host.models.iter().any(|model| model == &self.model)
+    }
+
+    fn can_send(&self) -> bool {
+        self.has_ready_model() && !self.input.trim().is_empty()
+    }
+
+    fn sync_selected_model(&mut self) {
+        if self.host.models.is_empty() {
+            self.model.clear();
+            return;
+        }
+        if self.host.models.iter().any(|model| model == &self.model) {
+            return;
+        }
+        if let Some((provider, model)) = &self.connected
+            && *provider == self.provider
+            && self.host.models.iter().any(|entry| entry == model)
+        {
+            self.model = model.clone();
+            return;
+        }
+        if let Some(default) = self.host.config().default_model(self.provider)
+            && let Some(matched) = self
+                .host
+                .models
+                .iter()
+                .find(|model| model.as_str() == default)
+        {
+            self.model = matched.clone();
+            return;
+        }
+        self.model = self.host.models[0].clone();
+    }
+
+    fn switch_provider(&mut self, provider: ProviderChoice) {
+        if self.provider == provider {
+            return;
+        }
+        self.provider = provider;
+        self.model.clear();
+        self.models_loaded = true;
+        self.host.load_models(provider);
+    }
+
+    fn send_prompt(&mut self, text: String) -> Result<(), String> {
+        if text.trim().is_empty() {
+            return Ok(());
+        }
+        if !self.has_ready_model() {
+            return Err("Choose a model before sending".into());
+        }
+        let target = (self.provider, self.model.clone());
+        let needs_connect = self.host.session.is_none() || self.connected.as_ref() != Some(&target);
+        if needs_connect {
+            if self.host.session.is_some() {
+                self.host.disconnect()?;
+                self.connected = None;
+            }
+            self.host.connect_environment(self.provider, &self.model)?;
+            self.connected = Some(target);
+        }
+        self.host.status = None;
+        self.host.send(text)?;
+        self.status = None;
+        Ok(())
+    }
+
+    /// What the transcript shows before the first message. Example prompts fill the composer when
+    /// clicked.
     fn empty_state(&mut self, ui: &mut Ui) {
         const EXAMPLES: [combosight_workflow::LocalizedText; 2] = [
             combosight_workflow::LocalizedText::new(
@@ -137,19 +226,9 @@ impl Chat {
             ),
         ];
         let palette = theme::palette();
-        ui.add_space(36.0);
+        ui.add_space(10.0);
         ui.vertical_centered(|ui| {
             ui.label(RichText::new(localized!("No conversation yet", "还没有对话")).heading());
-            if self.host.session.is_none() {
-                ui.label(
-                    RichText::new(localized!(
-                        "Connect a model provider above to chat with the agent.",
-                        "在上方连接模型服务商，即可与智能体对话。"
-                    ))
-                    .color(palette.text_dim),
-                );
-                return;
-            }
             ui.label(
                 RichText::new(localized!(
                     "Ask the agent to build or run a workflow.",
@@ -157,7 +236,7 @@ impl Chat {
                 ))
                 .color(palette.text_dim),
             );
-            ui.add_space(8.0);
+            ui.add_space(6.0);
             for example in EXAMPLES {
                 let prompt = (example).render();
                 let chip = egui::Button::new(RichText::new(prompt).color(palette.text_dim)).wrap();
@@ -168,207 +247,72 @@ impl Chat {
         });
     }
 
-    /// The session summary, and the provider and model pickers when unfolded.
-    fn connection_card(&mut self, ui: &mut Ui) {
+    /// The provider and model pickers shown on the composer action row.
+    fn model_selectors(&mut self, ui: &mut Ui) {
         let palette = theme::palette();
-        Frame::NONE
-            .fill(palette.surface)
-            .corner_radius(theme::RADIUS_LG)
-            .stroke(theme::stroke(1.0, palette.border))
-            .inner_margin(Margin::same(10))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let inactive = &mut ui.visuals_mut().widgets.inactive;
-                inactive.bg_fill = palette.input_bg;
-                inactive.weak_bg_fill = palette.input_bg;
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let label = if self.settings_open {
-                            localized!("Hide", "收起")
-                        } else {
-                            localized!("Expand", "展开")
-                        };
-                        if ui.button(label).clicked() {
-                            self.settings_open = !self.settings_open;
-                        }
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            let (summary, color) = match &self.connected {
-                                Some((provider, model)) => {
-                                    (format!("{provider} · {model}"), palette.ok)
-                                }
-                                None => (
-                                    localized!("Not connected", "未连接").into(),
-                                    palette.text_faint,
-                                ),
-                            };
-                            let (dot, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-                            ui.painter().circle_filled(dot.center(), 4.0, color);
-                            ui.add(egui::Label::new(RichText::new(summary).strong()).truncate());
-                        });
-                    });
+        let inactive = &mut ui.visuals_mut().widgets.inactive;
+        inactive.bg_fill = palette.input_bg;
+        inactive.weak_bg_fill = palette.input_bg;
+        let mut selected_provider = self.provider;
+        ui.add_enabled_ui(!self.host.busy(), |ui| {
+            egui::ComboBox::from_id_salt("provider-choice")
+                .width(100.0)
+                .truncate()
+                .selected_text(selected_provider.to_string())
+                .show_ui(ui, |ui| {
+                    for provider in ProviderChoice::ALL {
+                        ui.selectable_value(&mut selected_provider, provider, provider.to_string());
+                    }
                 });
-                if self.settings_open {
-                    ui.add_space(6.0);
-                    self.connection_controls(ui);
-                }
-            });
-    }
-
-    /// The provider and model pickers and the connection buttons. Connecting only opens a
-    /// session; the model list, Check, and Send are the network operations.
-    fn connection_controls(&mut self, ui: &mut Ui) {
-        let previous = self.provider;
-        ui.add_enabled_ui(self.host.session.is_none(), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_id_salt("provider-choice")
-                    .width(110.0)
+            let model_width = ui.available_width().clamp(110.0, 220.0);
+            ui.add_enabled_ui(!self.host.loading_models, |ui| {
+                egui::ComboBox::from_id_salt("model-choice")
+                    .width(model_width)
                     .truncate()
-                    .selected_text(previous.to_string())
+                    .selected_text(if self.host.loading_models {
+                        localized!("Loading models...", "正在加载模型…")
+                    } else if self.model.is_empty() {
+                        localized!("No models available", "没有可用模型")
+                    } else {
+                        &self.model
+                    })
                     .show_ui(ui, |ui| {
-                        for provider in ProviderChoice::ALL {
-                            ui.selectable_value(&mut self.provider, provider, provider.to_string());
-                        }
-                    });
-                ui.checkbox(
-                    &mut self.manual_model_entry,
-                    localized!("Enter model manually", "手动输入模型"),
-                );
-            });
-            if previous != self.provider {
-                self.model = self
-                    .host
-                    .config()
-                    .default_model(self.provider)
-                    .unwrap_or_default()
-                    .to_owned();
-                self.host.load_models(self.provider);
-            }
-            if self.manual_model_entry {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.model)
-                        .desired_width(f32::INFINITY)
-                        .hint_text(localized!("Model name", "模型名称")),
-                );
-            } else {
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add_enabled(
-                                !self.host.loading_models,
-                                egui::Button::new(localized!("Refresh", "刷新")),
-                            )
-                            .clicked()
-                        {
-                            self.host.load_models(self.provider);
-                        }
-                        egui::ComboBox::from_id_salt("model-choice")
-                            .width(ui.available_width())
-                            .truncate()
-                            .selected_text(if self.model.is_empty() {
-                                localized!("Select model", "选择模型")
+                        if self.host.models.is_empty() {
+                            ui.label(if self.host.loading_models {
+                                localized!("Loading models...", "正在加载模型…")
                             } else {
-                                &self.model
-                            })
-                            .show_ui(ui, |ui| {
-                                if self.host.models.is_empty() {
-                                    ui.label(if self.host.loading_models {
-                                        localized!("Loading models...", "正在加载模型…")
-                                    } else {
-                                        localized!("No models listed", "没有可用模型")
-                                    });
-                                }
-                                for model in &self.host.models {
-                                    ui.selectable_value(&mut self.model, model.clone(), model);
-                                }
+                                localized!("No models listed", "没有可用模型")
                             });
+                        }
+                        for model in &self.host.models {
+                            ui.selectable_value(&mut self.model, model.clone(), model);
+                        }
                     });
-                });
-                if let Some(status) = &self.host.models_status {
-                    ui.label(
-                        RichText::new(status.render())
-                            .small()
-                            .color(theme::palette().text_faint),
-                    );
-                }
-            }
+            });
         });
-        ui.add_space(2.0);
-        ui.horizontal_wrapped(|ui| {
-            let idle = !self.host.busy() && !self.host.checking;
-            let connect = egui::Button::new(localized!("Connect", "连接"));
-            if ui
-                .add_enabled(idle && self.host.session.is_none(), connect)
-                .clicked()
-            {
-                match self.host.connect_environment(self.provider, &self.model) {
-                    Ok(()) => {
-                        self.connected = Some((self.provider, self.model.clone()));
-                        self.status =
-                            Some(LocalizedDynamicText::new("Session opened", "会话已建立"));
-                        self.settings_open = false;
-                    }
-                    Err(error) => {
-                        self.status = Some(LocalizedDynamicText::new(
-                            format!("Error: {error}"),
-                            format!("错误：{error}"),
-                        ));
-                    }
-                }
-            }
-            if ui
-                .add_enabled(
-                    self.host.session.is_some() && idle,
-                    egui::Button::new(localized!("Disconnect", "断开连接")),
-                )
-                .clicked()
-            {
-                match self.host.disconnect() {
-                    Ok(()) => self.connected = None,
-                    Err(error) => {
-                        self.status = Some(LocalizedDynamicText::new(
-                            format!("Error: {error}"),
-                            format!("错误：{error}"),
-                        ));
-                    }
-                }
-            }
-            if ui
-                .add_enabled(
-                    self.host.session.is_some() && !self.host.checking,
-                    egui::Button::new(localized!("Check", "检测")),
-                )
-                .on_hover_text(localized!(
-                    "Send a small request to confirm the provider answers",
-                    "发送一个小请求，确认服务商可用"
-                ))
-                .clicked()
-                && let Err(error) = self.host.check()
-            {
-                self.status = Some(LocalizedDynamicText::new(
-                    format!("Error: {error}"),
-                    format!("错误：{error}"),
-                ));
-            }
-        });
-        let palette = theme::palette();
-        if self.connected.is_some() {
-            ui.label(RichText::new(self.host.provider_status.render()).color(palette.text_dim));
+        if selected_provider != self.provider {
+            self.switch_provider(selected_provider);
         }
-        let note = match &self.connected {
-            Some((choice, _)) => (connection_warning(*choice)).render(),
-            None => localized!(
-                "Offline until you connect. Only the model list, Check, and Send contact the provider.",
-                "连接前处于离线状态。只有模型列表、检测和发送会联系服务商。"
-            ),
-        };
-        ui.label(RichText::new(note).small().color(palette.text_faint));
+        if self.host.models.is_empty()
+            && let Some(status) = &self.host.models_status
+        {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(status.render())
+                        .small()
+                        .color(palette.text_faint),
+                )
+                .truncate(),
+            );
+        }
     }
 
-    /// The message box and the Send and Stop buttons. Enter sends and Shift+Enter adds a line.
+    /// The message box, provider/model selectors, and Send/Stop buttons. Enter sends and Shift+Enter
+    /// adds a line.
     fn composer(&mut self, ui: &mut Ui) {
         let palette = theme::palette();
         let input_id = egui::Id::unique("chat-composer");
-        let can_send = self.host.session.is_some() && !self.host.busy();
+        let can_send = self.can_send();
         // The Enter press must be consumed before the text edit is added below: the multiline
         // editor reads the same input events and would otherwise insert a newline. Focus is
         // checked from memory because the editor has not been shown yet this frame.
@@ -389,15 +333,8 @@ impl Chat {
                         .desired_rows(2)
                         .desired_width(f32::INFINITY),
                 );
+                let can_send = self.can_send();
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(localized!(
-                            "Enter sends · Shift+Enter adds a line",
-                            "Enter 发送 · Shift+Enter 换行"
-                        ))
-                        .small()
-                        .color(palette.text_faint),
-                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if self.host.busy() {
                             let stop = egui::Button::new(
@@ -410,6 +347,10 @@ impl Chat {
                             }
                             ui.add(egui::Spinner::new().size(15.0));
                         } else {
+                            let send_hint = localized!(
+                                "Enter sends · Shift+Enter adds a line",
+                                "Enter 发送 · Shift+Enter 换行"
+                            );
                             let button = if can_send {
                                 egui::Button::new(
                                     RichText::new(localized!("Send", "发送"))
@@ -418,23 +359,38 @@ impl Chat {
                                 .fill(palette.accent)
                                 .stroke(egui::Stroke::NONE)
                             } else {
-                                egui::Button::new(localized!("Send", "发送"))
+                                egui::Button::new(
+                                    RichText::new(localized!("Send", "发送"))
+                                        .color(palette.on_control_disabled),
+                                )
+                                .fill(palette.control_disabled_fill)
+                                .stroke(theme::stroke(1.0, palette.border))
                             };
-                            if ui.add_enabled(can_send, button).clicked() {
+                            if ui
+                                .add_enabled(can_send, button)
+                                .on_hover_text(send_hint)
+                                .on_disabled_hover_text(send_hint)
+                                .clicked()
+                            {
                                 send = true;
                             }
                         }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            self.model_selectors(ui);
+                        });
                     });
                 });
             });
         if send && !self.input.trim().is_empty() {
-            match self.host.send(self.input.clone()) {
+            match self.send_prompt(self.input.clone()) {
                 Ok(()) => self.input.clear(),
                 Err(error) => {
-                    self.status = Some(LocalizedDynamicText::new(
+                    let message = LocalizedDynamicText::new(
                         format!("Error: {error}"),
                         format!("错误：{error}"),
-                    ));
+                    );
+                    self.host.status = Some(message.clone());
+                    self.status = Some(message);
                 }
             }
         }
@@ -471,23 +427,6 @@ fn consume_submit_key(ui: &Ui) -> bool {
         });
         submit
     })
-}
-
-fn connection_warning(choice: ProviderChoice) -> combosight_workflow::LocalizedText {
-    match choice {
-        ProviderChoice::OpenAi => combosight_workflow::LocalizedText::new(
-            "Send, Check, and refresh use the remote OpenAI API.",
-            "发送、检测和刷新会使用远程 OpenAI API。",
-        ),
-        ProviderChoice::DeepSeek => combosight_workflow::LocalizedText::new(
-            "Send, Check, and refresh use the remote DeepSeek API.",
-            "发送、检测和刷新会使用远程 DeepSeek API。",
-        ),
-        ProviderChoice::Ollama => combosight_workflow::LocalizedText::new(
-            "Send, Check, and refresh use Ollama; OLLAMA_BASE_URL may point off-machine.",
-            "发送、检测和刷新会使用 Ollama；OLLAMA_BASE_URL 可能指向远程机器。",
-        ),
-    }
 }
 
 fn transcript(ui: &mut Ui, conversation: &Conversation) {
@@ -674,69 +613,245 @@ fn transcript_action(ui: &mut Ui, action: &ActionCard) {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use combosight_agent::model::{
+        ModelError, ModelProvider, ModelRequest, ModelResponse, ModelStream, Script,
+        ScriptedProvider,
+    };
+    use combosight_workflow::Workflow;
+    use egui::vec2;
 
     use super::*;
 
+    struct ListedProvider {
+        inner: ScriptedProvider,
+        models: Vec<String>,
+        list_calls: Arc<AtomicUsize>,
+    }
+
+    impl ModelProvider for ListedProvider {
+        fn id(&self) -> &str {
+            self.inner.id()
+        }
+
+        fn stream(&self, request: ModelRequest) -> Result<Box<dyn ModelStream>, ModelError> {
+            self.inner.stream(request)
+        }
+
+        fn models(&self) -> Result<Option<Vec<String>>, ModelError> {
+            self.list_calls.fetch_add(1, Ordering::Relaxed);
+            Ok(Some(self.models.clone()))
+        }
+    }
+
+    fn scripted_reply(text: &str) -> Script {
+        Script::response(ModelResponse {
+            text: text.into(),
+            finish_reason: "stop".into(),
+            ..ModelResponse::default()
+        })
+    }
+
+    fn wait_for(chat: &mut Chat, bench: &mut Workbench, predicate: impl Fn(&Chat) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            chat.poll(bench);
+            if predicate(chat) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("timed out waiting for chat state");
+    }
+
     #[test]
-    fn model_controls_keep_the_panel_width() {
+    fn model_controls_keep_the_panel_height_and_width() {
         let executor = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         let host = AgentHost::new(executor.handle().clone(), Arc::new(|| {})).unwrap();
         let mut chat = Chat::new(host);
-        assert!(!chat.manual_model_entry);
 
-        for width in [300.0, 368.0] {
+        for height in [180.0, 260.0] {
             let context = egui::Context::default();
             theme::apply(&context);
             let draw = |chat: &mut Chat| {
-                let mut actual_width = 0.0;
+                let mut actual_height = 0.0;
                 let mut output = context.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,
-                            vec2(1000.0, 700.0),
+                            vec2(900.0, 700.0),
                         )),
                         ..Default::default()
                     },
                     |ui| {
-                        actual_width = Panel::right("side")
-                            .frame(Frame::NONE.inner_margin(Margin::symmetric(14, 10)))
-                            .default_size(width)
-                            .size_range(300.0..=620.0)
+                        actual_height = Panel::bottom("agent")
+                            .frame(Frame::NONE.inner_margin(Margin::symmetric(12, 8)))
+                            .default_size(height)
+                            .size_range(160.0..=520.0)
                             .resizable(true)
                             .show(ui, |ui| chat.show(ui))
                             .response
                             .rect
-                            .width();
+                            .height();
                     },
                 );
                 output.textures_delta.clear();
-                assert_eq!(actual_width, width);
+                assert_eq!(actual_height, height);
             };
 
             chat.provider = ProviderChoice::DEFAULT;
             chat.model.clear();
-            chat.connected = None;
-            chat.manual_model_entry = false;
-            chat.settings_open = true;
+            chat.host.models.clear();
             draw(&mut chat);
 
             chat.provider = ProviderChoice::DeepSeek;
-            chat.model = "deepseek-flash".into();
-            draw(&mut chat);
-
-            chat.model = "deepseek-flash-long-model-name-".repeat(12);
-            draw(&mut chat);
-
-            chat.connected = Some((chat.provider, chat.model.clone()));
-            chat.settings_open = false;
-            draw(&mut chat);
-
-            chat.settings_open = true;
-            chat.manual_model_entry = true;
+            let long_model = "deepseek-flash-long-model-name-".repeat(12);
+            chat.host.models = vec!["deepseek-flash".into(), long_model.clone()];
+            chat.model = long_model;
             draw(&mut chat);
         }
+    }
+
+    #[test]
+    fn first_expand_refreshes_once_and_provider_switch_refreshes_again() {
+        let executor = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let list_calls = Arc::new(AtomicUsize::new(0));
+        let calls = list_calls.clone();
+        let host = AgentHost::with_model_loader(
+            executor.handle().clone(),
+            Arc::new(|| {}),
+            Arc::new(move |choice| {
+                let models = match choice {
+                    ProviderChoice::Ollama => vec!["llama3.2".into(), "qwen2.5".into()],
+                    ProviderChoice::DeepSeek => vec!["deepseek-chat".into()],
+                    ProviderChoice::OpenAi => vec!["gpt-4.1".into()],
+                };
+                Ok(Arc::new(ListedProvider {
+                    inner: ScriptedProvider::new(vec![]),
+                    models,
+                    list_calls: calls.clone(),
+                }))
+            }),
+        )
+        .unwrap();
+        let mut chat = Chat::new(host);
+        let mut bench = Workbench::new(Workflow::new(), Arc::new(|| {}));
+
+        assert_eq!(list_calls.load(Ordering::Relaxed), 0);
+        chat.ensure_models_loaded();
+        wait_for(&mut chat, &mut bench, |chat| !chat.host.loading_models);
+        assert_eq!(list_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(chat.model, "llama3.2");
+
+        // Expanding again does not trigger another refresh.
+        chat.ensure_models_loaded();
+        assert!(!chat.host.loading_models);
+        assert_eq!(list_calls.load(Ordering::Relaxed), 1);
+
+        // Switching provider refreshes the model list and picks from the new list.
+        chat.switch_provider(ProviderChoice::DeepSeek);
+        wait_for(&mut chat, &mut bench, |chat| !chat.host.loading_models);
+        assert_eq!(list_calls.load(Ordering::Relaxed), 2);
+        assert_eq!(chat.model, "deepseek-chat");
+    }
+
+    #[test]
+    fn sending_auto_connects_and_reconnects_only_on_prompt_after_switch() {
+        let executor = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let list_calls = Arc::new(AtomicUsize::new(0));
+        let calls = list_calls.clone();
+        let host = AgentHost::with_model_loader(
+            executor.handle().clone(),
+            Arc::new(|| {}),
+            Arc::new(move |choice| {
+                let (models, scripts) = match choice {
+                    ProviderChoice::Ollama => (
+                        vec!["model-a".into(), "model-b".into()],
+                        vec![scripted_reply("reply-1"), scripted_reply("reply-2")],
+                    ),
+                    ProviderChoice::DeepSeek => {
+                        (vec!["ds-model".into()], vec![scripted_reply("reply-ds")])
+                    }
+                    ProviderChoice::OpenAi => (vec![], vec![]),
+                };
+                Ok(Arc::new(ListedProvider {
+                    inner: ScriptedProvider::new(scripts),
+                    models,
+                    list_calls: calls.clone(),
+                }))
+            }),
+        )
+        .unwrap();
+        let mut chat = Chat::new(host);
+        let mut bench = Workbench::new(Workflow::new(), Arc::new(|| {}));
+
+        chat.ensure_models_loaded();
+        wait_for(&mut chat, &mut bench, |chat| !chat.host.loading_models);
+        assert!(chat.host.session.is_none());
+        assert!(!chat.can_send());
+        chat.input = "   \n ".into();
+        assert!(!chat.can_send());
+        chat.input = "first".into();
+        assert!(chat.can_send());
+        chat.input.clear();
+
+        // First prompt auto-connects to (Ollama, model-a).
+        chat.send_prompt("first".into()).unwrap();
+        let first_session = chat.host.session.clone().unwrap();
+        assert_eq!(
+            chat.connected,
+            Some((ProviderChoice::Ollama, "model-a".into()))
+        );
+        wait_for(&mut chat, &mut bench, |chat| !chat.host.busy());
+
+        // Second prompt with the same model reuses the session.
+        chat.send_prompt("second".into()).unwrap();
+        assert_eq!(chat.host.session.as_ref(), Some(&first_session));
+        wait_for(&mut chat, &mut bench, |chat| !chat.host.busy());
+        assert_eq!(chat.conversation().unwrap().turns.len(), 2);
+
+        // Switching model does not disconnect until the next prompt is sent.
+        chat.model = "model-b".into();
+        assert_eq!(chat.host.session.as_ref(), Some(&first_session));
+        assert_eq!(chat.conversation().unwrap().turns.len(), 2);
+
+        // First prompt after switching model disconnects the old session and connects the new one.
+        chat.send_prompt("third".into()).unwrap();
+        let second_session = chat.host.session.clone().unwrap();
+        assert_ne!(second_session, first_session);
+        assert_eq!(
+            chat.connected,
+            Some((ProviderChoice::Ollama, "model-b".into()))
+        );
+        wait_for(&mut chat, &mut bench, |chat| !chat.host.busy());
+        assert_eq!(chat.conversation().unwrap().turns.len(), 1);
+
+        // Switching provider refreshes models without disconnecting the old session yet.
+        chat.switch_provider(ProviderChoice::DeepSeek);
+        wait_for(&mut chat, &mut bench, |chat| !chat.host.loading_models);
+        assert_eq!(chat.host.session.as_ref(), Some(&second_session));
+        assert_eq!(chat.model, "ds-model");
+
+        // Sending after provider switch disconnects the old session and connects the new provider.
+        chat.send_prompt("fourth".into()).unwrap();
+        let third_session = chat.host.session.clone().unwrap();
+        assert_ne!(third_session, second_session);
+        assert_eq!(
+            chat.connected,
+            Some((ProviderChoice::DeepSeek, "ds-model".into()))
+        );
+        wait_for(&mut chat, &mut bench, |chat| !chat.host.busy());
+        assert_eq!(chat.conversation().unwrap().turns.len(), 1);
     }
 }

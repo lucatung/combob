@@ -59,10 +59,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     });
     let host = AgentHost::with_config(executor.handle().clone(), wake.clone(), config)?;
-    let mut chat = Chat::new(host);
-    if !options.smoke {
-        chat.load_models();
-    }
+    let chat = Chat::new(host);
     let workspace = Workspace::new(chat, wake, executor.handle().clone(), settings_path);
     let mut app = App::new(executor, proxy, workspace, repaint_pending, options.smoke);
     event_loop.run_app(&mut app)?;

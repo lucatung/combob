@@ -32,8 +32,8 @@ Without the agent:
 
 With the agent:
 
-1. Open the **Agent** tab, choose a provider and model, and click **Connect**.
-2. Enter "Blur a random image with a Gaussian filter and run it" and press **Enter**. The agent will build and run the workflow for you.
+1. Open the bottom **Agent** panel (`Ctrl+J` or the bottom panel toggle button in the toolbar) and choose a provider and model.
+2. Enter "Blur a random image with a Gaussian filter and run it" and press **Enter**. The agent connects automatically, then builds and runs the workflow for you.
 
 ### Open an Existing Workflow
 

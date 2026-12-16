@@ -28,6 +28,12 @@ pub enum Icon {
     Settings,
     Sun,
     Moon,
+    PanelLeft,
+    PanelLeftOff,
+    PanelBottom,
+    PanelBottomOff,
+    PanelRight,
+    PanelRightOff,
 }
 
 impl Icon {
@@ -88,6 +94,30 @@ impl Icon {
             Self::Moon => (
                 "bytes://combosight/icons/moon.svg",
                 include_bytes!("../../assets/icons/icon_moon.svg"),
+            ),
+            Self::PanelLeft => (
+                "bytes://combosight/icons/panel_left.svg",
+                include_bytes!("../../assets/icons/icon_panel_left.svg"),
+            ),
+            Self::PanelLeftOff => (
+                "bytes://combosight/icons/panel_left_off.svg",
+                include_bytes!("../../assets/icons/icon_panel_left_off.svg"),
+            ),
+            Self::PanelBottom => (
+                "bytes://combosight/icons/panel_bottom.svg",
+                include_bytes!("../../assets/icons/icon_panel_bottom.svg"),
+            ),
+            Self::PanelBottomOff => (
+                "bytes://combosight/icons/panel_bottom_off.svg",
+                include_bytes!("../../assets/icons/icon_panel_bottom_off.svg"),
+            ),
+            Self::PanelRight => (
+                "bytes://combosight/icons/panel_right.svg",
+                include_bytes!("../../assets/icons/icon_panel_right.svg"),
+            ),
+            Self::PanelRightOff => (
+                "bytes://combosight/icons/panel_right_off.svg",
+                include_bytes!("../../assets/icons/icon_panel_right_off.svg"),
             ),
         }
     }
@@ -653,6 +683,12 @@ mod tests {
             Icon::Settings,
             Icon::Sun,
             Icon::Moon,
+            Icon::PanelLeft,
+            Icon::PanelLeftOff,
+            Icon::PanelBottom,
+            Icon::PanelBottomOff,
+            Icon::PanelRight,
+            Icon::PanelRightOff,
         ];
 
         for icon in icons {

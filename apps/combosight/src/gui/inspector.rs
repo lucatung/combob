@@ -1,10 +1,11 @@
 //! The inspector: everything about the selected node's output, in one panel.
 //!
-//! It shows the node's parameters, a zoomable view of its latest image with optional geometric
-//! annotations and pixel values under the pointer, and the run's timing. The crop operator shows
-//! its input image so a rectangle can be drawn in the coordinate space used by its parameters.
-//! Images are converted to display pixels here, on the UI thread, only for the selected node and
-//! only when its report changes, so a large image cannot make the interface sluggish.
+//! It shows a zoomable view of the node's latest output (image, 3D point cloud, metrics, or table)
+//! with optional geometric annotations, pixel values under the pointer, and the run's timing. The
+//! crop operator shows its input image so a rectangle can be drawn directly in the coordinate
+//! space used by its parameters. Images are converted to display pixels here, on the UI thread,
+//! only for the selected node and only when its report changes, so a large image cannot make the
+//! interface sluggish.
 
 use combosight_utils::i18n::{LocalizedDynamicText, localized};
 use combosight_vision::mat::Mat;
@@ -20,11 +21,10 @@ use egui::{
 
 use super::canvas::{format_duration, sample_label};
 use super::cloud_view::CloudViewer;
-use super::dialogs::Dialogs;
 use super::theme;
 use super::widgets;
 
-const VIEWER_HEIGHT: f32 = 300.0;
+const VIEWER_ASPECT: f32 = 4.0 / 3.0;
 const MAX_VIEW_ZOOM: f32 = 64.0;
 
 struct Shown {
@@ -81,14 +81,14 @@ impl Inspector {
         }
     }
 
-    /// Draws the panel for `node`, or an overview when nothing is selected. Parameter edits are
-    /// applied to the workbench's workflow; the returned message reports a refused edit.
+    /// Draws the panel for `node`, or an overview when nothing is selected. Interactive ROI edits
+    /// on annotated images are applied to the workbench's workflow; the returned message reports a
+    /// refused edit.
     pub fn show(
         &mut self,
         ui: &mut Ui,
         bench: &mut Workbench,
         node: Option<NodeId>,
-        dialogs: &mut Dialogs,
     ) -> Option<String> {
         let Some(id) = node.filter(|id| bench.workflow().node(*id).is_some()) else {
             self.overview(ui, bench);
@@ -98,7 +98,7 @@ impl Inspector {
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                notice = self.details(ui, bench, id, dialogs);
+                notice = self.details(ui, bench, id);
             });
         notice
     }
@@ -110,8 +110,8 @@ impl Inspector {
             ui.label(RichText::new(localized!("Nothing selected", "未选中节点")).heading());
             ui.label(
                 RichText::new(localized!(
-                    "Select a node to see its output and parameters.",
-                    "选择一个节点以查看其输出和参数。"
+                    "Select a node to see its output.",
+                    "选择一个节点以查看其输出。"
                 ))
                 .color(palette.text_dim),
             );
@@ -153,13 +153,7 @@ impl Inspector {
         }
     }
 
-    fn details(
-        &mut self,
-        ui: &mut Ui,
-        bench: &mut Workbench,
-        id: NodeId,
-        dialogs: &mut Dialogs,
-    ) -> Option<String> {
+    fn details(&mut self, ui: &mut Ui, bench: &mut Workbench, id: NodeId) -> Option<String> {
         let palette = theme::palette();
         let mut notice = None;
         let (operator, params) = {
@@ -176,41 +170,6 @@ impl Inspector {
         ui.label(RichText::new((operator.title).render()).heading());
         ui.label(RichText::new((operator.description).render()).color(palette.text_dim));
         ui.add_space(8.0);
-
-        if !operator.params.is_empty() {
-            widgets::section_title(ui, localized!("Parameters", "参数"));
-            for definition in operator.params {
-                let Some(value) = params.get(definition.name) else {
-                    continue;
-                };
-                let edit = ui
-                    .push_id(("inspector", id, definition.name), |ui| {
-                        widgets::param_row(ui, definition, value, dialogs.busy())
-                    })
-                    .inner;
-                if edit.history_started {
-                    bench.workflow_mut().begin_edit();
-                }
-                if let Some(edited) = edit.value
-                    && let Err(error) = bench.workflow_mut().set_param(id, definition.name, edited)
-                {
-                    notice = Some(error.to_string());
-                }
-                if edit.history_stopped {
-                    bench.workflow_mut().end_edit();
-                }
-                if let Some((kind, initial)) = edit.browse {
-                    dialogs.pick_parameter(
-                        id,
-                        definition.name,
-                        kind,
-                        &initial,
-                        (definition.label).render(),
-                    );
-                }
-            }
-            ui.add_space(8.0);
-        }
 
         widgets::section_title(ui, localized!("Output", "输出"));
         let Some((sequence, report)) = report else {
@@ -395,39 +354,30 @@ impl Inspector {
 
     fn viewer_controls(&mut self, ui: &mut Ui, image: &Mat, annotations: &[ImageAnnotation]) {
         let palette = theme::palette();
-        ui.horizontal(|ui| {
-            let channels = image.channels().to_string();
-            let channel_plural = if image.channels() == 1 { "" } else { "s" };
-            let sample = sample_label(image.sample_type());
-            ui.label(
-                RichText::new(
-                    LocalizedDynamicText::new(
-                        format!(
-                            "{}×{} · {channels} channel{channel_plural} · {sample}",
-                            image.width(),
-                            image.height()
-                        ),
-                        format!(
-                            "{}×{} · {channels} 通道 · {sample}",
-                            image.width(),
-                            image.height()
-                        ),
-                    )
-                    .render()
-                    .to_owned(),
+        let channels = image.channels().to_string();
+        let channel_plural = if image.channels() == 1 { "" } else { "s" };
+        let sample = sample_label(image.sample_type());
+        ui.label(
+            RichText::new(
+                LocalizedDynamicText::new(
+                    format!(
+                        "{}×{} · {channels} channel{channel_plural} · {sample}",
+                        image.width(),
+                        image.height()
+                    ),
+                    format!(
+                        "{}×{} · {channels} 通道 · {sample}",
+                        image.width(),
+                        image.height()
+                    ),
                 )
-                .color(palette.text_dim),
-            );
-        });
-        if !annotations.is_empty() {
-            ui.horizontal(|ui| {
-                ui.checkbox(
-                    &mut self.show_annotations,
-                    localized!("Show annotations", "显示标注"),
-                );
-            });
-        }
-        ui.horizontal(|ui| {
+                .render()
+                .to_owned(),
+            )
+            .color(palette.text_dim),
+        );
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(localized!("Range", "范围")).color(palette.text_dim))
                 .on_hover_text(localized!("Full maps the whole range of the sample type; Auto stretches the values present in the image.", "“完整”映射采样类型的整个取值范围；“自动”拉伸图像中实际出现的值。"));
             widgets::segmented(
@@ -439,17 +389,24 @@ impl Inspector {
                     (DisplayRange::Auto, localized!("Auto", "自动")),
                 ],
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("1:1").clicked() {
-                    self.fit = false;
-                    self.zoom = 1.0;
-                    self.pan = Vec2::ZERO;
-                }
-                if ui.button(localized!("Fit", "适应视图")).clicked() {
-                    self.fit = true;
-                }
-            });
+            ui.add_space(4.0);
+            if ui.button(localized!("Fit", "适应视图")).clicked() {
+                self.fit = true;
+            }
+            if ui.button("1:1").clicked() {
+                self.fit = false;
+                self.zoom = 1.0;
+                self.pan = Vec2::ZERO;
+            }
+            if !annotations.is_empty() {
+                ui.add_space(4.0);
+                ui.checkbox(
+                    &mut self.show_annotations,
+                    localized!("Show annotations", "显示标注"),
+                );
+            }
         });
+        ui.add_space(4.0);
     }
 
     fn viewer(
@@ -463,10 +420,9 @@ impl Inspector {
         let Some(shown) = self.shown.as_mut() else {
             return roi_edit;
         };
-        let (rect, response) = ui.allocate_exact_size(
-            vec2(ui.available_width(), VIEWER_HEIGHT),
-            Sense::click_and_drag(),
-        );
+        let width = ui.available_width();
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(width, width / VIEWER_ASPECT), Sense::click_and_drag());
         let response = if roi.is_some() {
             response.on_hover_cursor(CursorIcon::Crosshair)
         } else {
@@ -960,5 +916,50 @@ mod tests {
                 height: 1,
             }
         );
+    }
+
+    #[test]
+    fn viewer_controls_stay_compact_and_top_aligned_across_panel_widths() {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        let image = Mat::zeros(64, 48, 3, combosight_vision::mat::SampleType::U8).unwrap();
+        let mut inspector = Inspector::new();
+
+        for width in [300.0, 800.0] {
+            let mut controls_rect = Rect::NOTHING;
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::Panel::right("inspector")
+                        .exact_size(width)
+                        .show(ui, |ui| {
+                            ScrollArea::vertical()
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    controls_rect = ui
+                                        .scope(|ui| inspector.viewer_controls(ui, &image, &[]))
+                                        .response
+                                        .rect;
+                                });
+                        });
+                },
+            );
+            output.textures_delta.clear();
+            assert!(
+                controls_rect.top() < 40.0,
+                "controls should start near the top at width={width}, got {controls_rect:?}"
+            );
+            assert!(
+                controls_rect.height() < 100.0,
+                "controls should remain compact at width={width}, got {controls_rect:?}"
+            );
+            assert!(
+                controls_rect.width() <= width,
+                "controls should fit within width={width}, got {controls_rect:?}"
+            );
+        }
     }
 }
